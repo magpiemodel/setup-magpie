@@ -759,6 +759,34 @@ screen - but it is `tee`d into the work dir child log
 child output for the restart signature without log-offset arithmetic.
 (Unlike the gate, which appends once with no tee: the full run needs
 the searchable copy, and it never lands on screen either way.)
+**Stale install locks (helper `magpie_clear_install_locks`).** First
+thing inside the gate, before the announce and the probe: an
+interrupted R install leaves a `00LOCK-<pkg>` directory inside the
+target library, and every later install into that library then refuses
+(`failed to lock directory ... Try removing ...`) - so a stale
+`00LOCK-renv`, left by an earlier run of this very script killed
+mid-install, blocks the `.Rprofile` bootstrap, the probe AND the
+hydrate repair forever (observed, Cobra958: "failed to bootstrap
+renv", and every later rerun failed the same way - nothing in the
+whole install ever removed the lock). The sweep deletes only
+`00LOCK-*` DIRECTORIES below `~/magpie/renv/library` (`find` default
+`-P` - symlinks are never followed - `-type d -name '00LOCK-*'`; lock
+depth varies by platform). The deletion runs inside that same `find`
+(`-exec rm -rf {} +`): `find` hands every path to `rm` as one argument,
+so no shell re-reads a path and no characters - a newline in `$HOME`
+included - can send `rm` outside the library; the `-print` list only
+builds the log line. Nowhere else: not the renv cache, not
+`~/magpie/renv/staging`. No library tree (fresh clone) or no locks:
+silent no-op; what was removed is named in the log only, never on
+screen. No liveness/concurrency check: one setup runs at a time on a
+course machine. It runs unsandboxed in the PARENT (full filesystem
+access - the sandboxed child has no business sweeping), so
+`magpie-profile.json` is unchanged and the profile schema is NOT
+bumped. It sits inside the gate, not at the top of the step, so the
+one call site covers all three entries - normal, licence-free and the
+crash-frame re-entry below - and that re-entry is the point: a stop
+mid-install is exactly what leaves a fresh lock behind. It can never
+fail the gate: always returns 0.
 **The two prompts.** With renv active (every course machine) `start.R`'s
 top block can ask exactly two questions, in this order, and nothing else
 in the whole run reads stdin (the bootstrap hydrate is `prompt = FALSE`

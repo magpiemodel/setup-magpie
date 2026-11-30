@@ -2577,12 +2577,41 @@ magpie_repair_r_library() {
     "cd \"\$HOME/magpie\" && Rscript -e 'suppressMessages(renv::hydrate(\"rmarkdown\", prompt = FALSE)); suppressMessages(renv::hydrate(prompt = FALSE, report = FALSE))'"
 }
 
-# Readiness gate: $1 = PATH for the sandboxed child. Probe; on failure
-# exactly ONE hydrate repair, then re-probe. The hydrate can take tens
-# of minutes, so it is announced - never a silent long wait. Non-zero
-# = library not ready; the caller owns the verdict. Never more than
-# one repair per gate call.
+# An interrupted R install leaves a 00LOCK-<pkg> directory inside the
+# target library, and every later install there then refuses - so a
+# stale 00LOCK-renv blocks the .Rprofile bootstrap, the probe AND the
+# repair forever. Clear them before probing. Parent-side (full
+# filesystem access; the profile is unchanged). Only 00LOCK-*
+# directories below the magpie renv library are removed - lock depth
+# varies by platform; never the cache, never renv/staging. The same
+# find hands the paths straight to rm (-exec ... +): no shell ever
+# re-reads a path, so no characters - newlines in $HOME included -
+# can send rm outside the library; the -print list serves the log
+# only. No liveness check: one setup runs at a time on a course
+# machine. Never fails the gate: always returns 0.
+magpie_clear_install_locks() {
+  libroot="$HOME/magpie/renv/library"
+  if [ ! -d "$libroot" ]; then
+    return 0
+  fi
+  locks=$(find "$libroot" -type d -name '00LOCK-*' -print -exec rm -rf {} +)
+  if [ -z "$locks" ]; then
+    return 0
+  fi
+  n=$(printf '%s\n' "$locks" | awk 'END {print NR}')
+  locklist=$(printf '%s\n' "$locks" | tr '\n' ' ')
+  magpie_log "cleared $n stale R install lock dir(s): $locklist"
+  return 0
+}
+
+# Readiness gate: $1 = PATH for the sandboxed child. Stale install
+# locks first (they would block probe and repair alike); then probe;
+# on failure exactly ONE hydrate repair, then re-probe. The hydrate
+# can take tens of minutes, so it is announced - never a silent long
+# wait. Non-zero = library not ready; the caller owns the verdict.
+# Never more than one repair per gate call.
 magpie_r_library_ready() {
+  magpie_clear_install_locks
   magpie_say_progress "R packages" "about 10-30 min, just wait"
   if magpie_probe_r_library "$1"; then
     return 0

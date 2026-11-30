@@ -128,8 +128,8 @@ build_template() {
   printf 'ID=ubuntu\nVERSION_ID="24.04"\n' > "$STATE/os-release"
   # Only these core tools exist for the tested script (host tex/pandoc/
   # Rscript/gams on PATH would shadow the stubs and trigger REAL downloads).
-  for tool in bash cmp awk basename cat chmod cp cut date dirname env git \
-    head ln ls mkdir mv od readlink rm sed sha256sum shasum sleep sort stat tail tar \
+  for tool in bash cmp awk basename cat chmod cp cut date dirname env find \
+    git head ln ls mkdir mv od readlink rm sed sha256sum shasum sleep sort stat tail tar \
     tee gzip tr touch grep mktemp sh uname; do
     src=$(command -v "$tool" || true)
     [ -n "$src" ] && ln -sf "$src" "$MINBIN/$tool"
@@ -372,6 +372,11 @@ case "$*" in
       echo "Error in loadNamespace(t, c('gms', 'getLine')):" >&2
       echo "  es gibt kein Paket namens 'gms'" >&2
       touch "$STATE/lib_broken"
+      # I13: an interrupted install leaves a lock - leak a fresh
+      # 00LOCK-renv into the library the re-entry gate must sweep.
+      if [ -n "${STUB_FULLRUN_LEAK_LOCK:-}" ]; then
+        mkdir -p "$STUB_FULLRUN_LEAK_LOCK/00LOCK-renv"
+      fi
       exit 1
     fi
     # ONE frame name only: the retry signature is keyed on
@@ -801,6 +806,7 @@ _magpie_env_lock() {
   unset STUB_BAD_GAMS STUB_BAD_NONO STUB_CURL_DL_FAILS STUB_DF_AVAIL_KB
   unset STUB_DPKG_HALF STUB_DPKG_MISSING STUB_FC_PATH STUB_FEED_FAIL
   unset STUB_FULLRUN_CAPTURE STUB_FULLRUN_CRASH STUB_FULLRUN_FAIL
+  unset STUB_FULLRUN_LEAK_LOCK
   unset STUB_FULLRUN_NOTHING STUB_FULLRUN_NO_OUTPUT STUB_FULLRUN_ONEFRAME
   unset STUB_FULLRUN_RESTART STUB_FULLRUN_RSCRIPT_EXIT STUB_GF_TARGET
   unset STUB_GAMS_BANNER STUB_HYDRATE_EXIT STUB_ID_ROOT STUB_INSTALLER_FAIL
@@ -3318,6 +3324,136 @@ grep_no "no hour announce on gate failure (pass 2)" "$STATE/screen.txt" \
 nofile_ok "no marker on gate failure (pass 2)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
 cnt_is "no second repair (pass 2)" "renv::hydrate" "$STATE/rscript.log" 1
 cnt_is "no re-probe after failed repair (pass 2)" "library(gms)" "$STATE/rscript.log" 1
+# Stale R install locks: an interrupted install leaves 00LOCK-<pkg>
+# directories in the library, and every later install there refuses -
+# probe and repair included, so the machine never recovers (real case:
+# 00LOCK-renv blocking the renv bootstrap forever). The gate sweeps
+# them first: parent-side, library-only, silent without locks, never
+# softening a real gate failure, never its own Rscript call.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+libdir="$FAKE_HOME/magpie/renv/library/linux-ubuntu-resolute/R-4.5/x86_64-pc-linux-gnu"
+mkdir -p "$libdir/00LOCK-renv" "$libdir/gms" "$FAKE_HOME/magpie/renv/staging/00LOCK-staged"
+touch "$libdir/00LOCK-notadir"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' run_fn
+ret_is "stale install lock swept, run proceeds" 0
+nofile_ok "00LOCK-renv removed" "$libdir/00LOCK-renv"
+grep_ok "sweep named in the log" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "stale R install lock.*00LOCK-renv"
+grep_ok "cleared count logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "cleared 1 stale R install lock"
+file_ok "installed library folder untouched" "$libdir/gms"
+file_ok "00LOCK-named file is no lock dir" "$libdir/00LOCK-notadir"
+file_ok "staging outside the library untouched" \
+  "$FAKE_HOME/magpie/renv/staging/00LOCK-staged"
+file_ok "marker written (after lock sweep)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+grep_ok "finished fed (after lock sweep)" "$STATE/feed.log" "setup: full run finished"
+cnt_is "one probe (lock sweep)" "library(gms)" "$STATE/rscript.log" 1
+cnt_is "no repair (lock sweep)" "renv::hydrate" "$STATE/rscript.log" 0
+# No locks (fresh clone has no library tree at all): silent no-op.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' run_fn
+ret_is "no locks: silent no-op" 0
+grep_no "no sweep log line without locks" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "stale R install lock"
+file_ok "marker written (no locks)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+grep_ok "finished fed (no locks)" "$STATE/feed.log" "setup: full run finished"
+cnt_is "one probe (no locks)" "library(gms)" "$STATE/rscript.log" 1
+cnt_is "no repair (no locks)" "renv::hydrate" "$STATE/rscript.log" 0
+# Lock present AND the gate still fails: the sweep changes nothing on
+# the failure path - same verdict, still one repair, no re-probe.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+mkdir -p "$FAKE_HOME/magpie/renv/library/linux-ubuntu-resolute/R-4.5/x86_64-pc-linux-gnu/00LOCK-renv"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+magpie_step_full_run' run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_EXIT=1
+ret_is "lock sweep does not soften a real gate failure" 1
+nofile_ok "lock cleared on the failure path too" \
+  "$FAKE_HOME/magpie/renv/library/linux-ubuntu-resolute/R-4.5/x86_64-pc-linux-gnu/00LOCK-renv"
+grep_ok "sweep logged before the failure" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "stale R install lock"
+grep_ok "gate verdict unchanged" "$STATE/screen.txt" \
+  "SETUP FAILED (twice, reproducible): course R feed unreachable / R library incomplete - tell the TA"
+grep_no "no full run start upload (lock scenario)" "$STATE/feed.log" "setup: full run start"
+cnt_is "no second repair (lock scenario)" "renv::hydrate" "$STATE/rscript.log" 1
+cnt_is "no re-probe after failed repair (lock scenario)" "library(gms)" "$STATE/rscript.log" 1
+# The re-entry is the point (I13): a crashed run leaks a fresh lock
+# into the library - exactly what a stop mid-install leaves - and only
+# the sweep INSIDE the gate clears it before the crash-frame retry's
+# probe. A sweep at the top of the step would run before this lock
+# ever existed and the retry would die on it.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+locklib="$FAKE_HOME/magpie/renv/library/linux-ubuntu-resolute/R-4.5/x86_64-pc-linux-gnu"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="sandbox gate"
+magpie_step_full_run' run_fn STUB_FULLRUN_CRASH=1 \
+  STUB_FULLRUN_LEAK_LOCK="$locklib"
+ret_is "re-entry gate sweeps the lock the crashed run left" 0
+nofile_ok "fresh lock swept before the retry" "$locklib/00LOCK-renv"
+grep_ok "re-entry sweep named in the log" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "stale R install lock.*00LOCK-renv"
+cnt_is "only the re-entry swept (first gate silent)" \
+  "stale R install lock" "$FAKE_HOME/setup-magpie/setup-log.txt" 1
+file_ok "marker written (after re-entry sweep)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+grep_ok "finished fed (after re-entry sweep)" "$STATE/feed.log" "setup: full run finished"
+# The sweep's safety contract: find hands every path to rm itself, and
+# -P never follows a symlink. A lock name that breaks a shell line, a
+# symlinked library folder and a symlink named like a lock must all
+# stay inside the library - and the gate must still finish the run.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+libdir="$FAKE_HOME/magpie/renv/library/linux-ubuntu-resolute/R-4.5/x86_64-pc-linux-gnu"
+mkdir -p "$libdir/gms" "$ENV/outside-target/00LOCK-linked" "$ENV/outside-sym" \
+  "$FAKE_HOME/.cache/R/renv/v0/00LOCK-cached" "$ENV/sweep-cwd/victim"
+ln -s "$ENV/outside-target" "$libdir/linked"
+ln -s "$ENV/outside-sym" "$libdir/00LOCK-symlinked"
+# The newline here is the round-0 bug: a shell loop over the find output
+# sees "<libdir>/00LOCK-split" and "victim", and rm -rf of that RELATIVE
+# name lands in the sweep's working folder. The logged count may split
+# too - log cosmetics only, the find -exec deletion is exact.
+nl="
+"
+nllock="$libdir/00LOCK-split${nl}victim"
+mkdir -p "$nllock"
+touch "$ENV/sweep-cwd/victim/precious.txt" "$ENV/outside-sym/precious.txt" \
+  "$ENV/outside-target/00LOCK-linked/marker.txt" "$libdir/gms/DESCRIPTION"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+cd "$ENV/sweep-cwd"; magpie_step_full_run' run_fn
+ret_is "hostile lock names never break the gate" 0
+nofile_ok "newline-named lock removed (path reached rm whole)" "$nllock"
+file_ok "symlink named like a lock survives" "$libdir/00LOCK-symlinked"
+file_ok "target of the lock-named symlink survives" "$ENV/outside-sym/precious.txt"
+file_ok "lock behind a symlinked library folder survives" \
+  "$ENV/outside-target/00LOCK-linked/marker.txt"
+file_ok "renv cache outside the clone untouched" \
+  "$FAKE_HOME/.cache/R/renv/v0/00LOCK-cached"
+file_ok "sweep folder of the old loop untouched" "$ENV/sweep-cwd/victim/precious.txt"
+file_ok "installed library folder untouched (hostile names)" "$libdir/gms"
+grep_no "no lock sweep line on screen" "$STATE/screen.txt" "stale R install lock"
+file_ok "marker written (hostile names)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+grep_ok "finished fed (hostile names)" "$STATE/feed.log" "setup: full run finished"
+# The sweep owns no verdict: no tree, and a tree with a lock, both
+# return 0 - the gate can never be failed by it.
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_clear_install_locks' run_fn
+ret_is "sweep cannot fail the gate (no library tree)" 0
+new_env
+mkdir -p "$FAKE_HOME/magpie/renv/library/linux-ubuntu-resolute/R-4.5/x86_64-pc-linux-gnu/00LOCK-renv"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_clear_install_locks' run_fn
+ret_is "sweep cannot fail the gate (lock swept)" 0
 # Crash frame (loadNamespace + getLine in the child log, message text
 # localized): the gate proved the library loads, so the RUN broke it -
 # probe (+ one repair) before the same single retry.
