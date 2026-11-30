@@ -66,7 +66,26 @@ On Linux, silence it by unpacking the static GitHub-release binary to
     USER MESSAGE releases it.
   - No keystroke rituals ("switch agents and I'll implement") — they turn any
     later switch into false consent. Nothing released it → stop and ask.
-- Commit style: short, lowercase, one-line what-fixed (see `git log`). Commit only when explicitly told to.
+- Commit style: short, lowercase, one-line what-fixed (see `git log`). Commit
+  only when explicitly told to — the one exception is a converged review-fix
+  loop (next section), which closes itself with a commit.
+
+## Review-fix loop
+
+- Behavior changes to a course script go through the loop: a fresh
+  reviewer-and-fixer subagent per round, until one reports `CONVERGED`. A
+  round that fixed something substantial is `NOT CONVERGED` by definition —
+  only a fresh round that finds nothing converges.
+- Rounds never commit. On `CONVERGED` the orchestrator commits immediately;
+  a converged change set never stays in the working tree.
+- The loop-closing commit ends with a trailer recording the loop:
+  `Review-Fix-Loop: converged rounds=<N> baseline=<sha> build=<hash>`.
+  `<hash>` is `bash setup-magpie.sh --script-hash` re-read after the last
+  round — that is the build students' logs will report.
+- Read back the last loop-closed commit with
+  `git log --grep='Review-Fix-Loop: converged' -1 --format='%H %s'`. The
+  trailer is the only record, so nothing can go stale (a commit can never
+  contain its own hash).
 
 ## Harness idioms (setup-magpie suite)
 
