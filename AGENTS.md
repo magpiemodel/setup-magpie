@@ -78,6 +78,10 @@ On Linux, silence it by unpacking the static GitHub-release binary to
   only a fresh round that finds nothing converges.
 - Rounds never commit. On `CONVERGED` the orchestrator commits immediately;
   a converged change set never stays in the working tree.
+- Rounds never move HEAD or the tree: no `git checkout`, `git switch`,
+  `git stash`, `git reset`. Read a baseline file with `git show <sha>:<path>`.
+  A round that checked out the baseline detached the repo once, and the
+  loop-closing commit landed outside `main` as a result.
 - The loop-closing commit ends with a trailer recording the loop:
   `Review-Fix-Loop: converged rounds=<N> baseline=<sha> build=<hash>`.
   `<hash>` is `bash setup-magpie.sh --script-hash` re-read after the last
