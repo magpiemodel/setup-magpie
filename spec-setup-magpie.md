@@ -1,7 +1,7 @@
 # setup-magpie.sh - spec (unified day-one course setup)
 
 Status: implemented in setup-magpie.sh (tests: tests/test-setup-magpie.sh,
-866 assertions (865 when shellcheck is absent), all green on a Linux
+1120 assertions (1119 when shellcheck is absent), all green on a Linux
 x86_64 dev host). Date: 2026-11-18.
 
 ## 1. Purpose
@@ -116,6 +116,21 @@ failure the screen names the step, the code name and the path of
   R` signature (6.10); any other failure goes straight to the failure
   verdict, exit 1 - the next manual rerun redoes it (the marker stays
   unwritten until verified).
+- Licence-free mode: the flag `--no-course-licence` (or the same name as
+  exported env `MAGPIE_NO_COURSE_LICENCE=1`) declares a machine that is
+  MEANT to have no course gamslice - a CI runner, any machine before the
+  teachers paste a licence. The declaration itself changes no verdict:
+  it only replaces the demo/expired-licence FAIL with a SKIP (8), and
+  that SKIP is what sets `MAGPIE_SOLVE_UNTESTED` - the fact every later
+  part reads. Every other licence outcome (gams missing, licence file
+  gone, no temp folder) still FAILs, and with a real course licence the
+  banner PASSes first, so the flag has nothing left to say. The mode is
+  exported: the sandbox-gate child gets it spelled into its `env` list,
+  the pass-2 re-exec inherits it without arguments. The run then closes
+  honestly - the full-run step runs the readiness gate in place of the
+  solve (6.10), and the verdict and the log's final line carry a
+  "solve NOT tested" caveat (10). Without the flag the student path is
+  byte-identical.
 - Deterministic data folders: `MADRAT_MAINFOLDER=$HOME/.madrat`
   (madrat mainfolder, cache lives under it) and
   `RENV_PATHS_CACHE=$HOME/.cache/R/renv` are fixed (not
@@ -219,7 +234,9 @@ the clone step does. The `--check-only` child (env
 `MAGPIE_CHECK_ONLY=1` or argument) is branched BEFORE the work dir
 creation and the log
 redirect - it writes no log, takes no lock, runs no installs, creates
-and sweeps nothing.
+and sweeps nothing. Flags are recognized in EVERY argument, so the
+order of `--check-only` and `--no-course-licence` does not matter; the
+licence flag sets the exported mode variable of 2.
 `--script-hash` exits even earlier: it prints the build's feed hash
 (9) and leaves - no log, handle, lock, feed or relocation.
 
@@ -577,10 +594,14 @@ keep-alive is stopped, the gate reruns the checks inside the sandbox:
 
 ```
 nono run --profile magpie-profile --allow-cwd -- env MAGPIE_CHECK_ONLY=1 \
-  PATH=<texbin>:$PATH MADRAT_MAINFOLDER=... RENV_PATHS_CACHE=... \
-  bash <thisfile> --check-only
+  [MAGPIE_NO_COURSE_LICENCE=1] PATH=<texbin>:$PATH MADRAT_MAINFOLDER=... \
+  RENV_PATHS_CACHE=... bash <thisfile> --check-only
 ```
 
+The bracketed word appears only in licence-free mode (2): the child's
+declaration is spelled into the call the way PATH and the cache folders
+are, so a demo licence can never FAIL the gate on a declared
+licence-free machine, while a student's gate call stays byte-identical.
 `--allow-cwd` silences nono's interactive "Share cwd read+write?" prompt
 (the gate's cwd is `~/magpie`; without the flag students would have to
 answer, and the full run's piped answers would hit that prompt instead
@@ -669,7 +690,20 @@ Any other origin: foreign-origin failure.
 
 ### 6.10 full default run (sandboxed)
 
-Runs after the gate, before the verdict. `MAGPIE_FULL_RUN=0`:
+Runs after the gate, before the verdict. `MAGPIE_SOLVE_UNTESTED` (set by
+the checks, 8, when licence-free mode met a demo banner): the licence,
+not the flag, keeps the solve away - screen note `No course licence: the
+solve is not tested - checking the R libraries instead`, feed "setup:
+full run not tested (course licence absent)", return 0 with no marker,
+no hour announce and no "full run start" post. What this machine can
+still prove is that start.R's entry packages load in the sandbox, so the
+readiness gate below runs IN PLACE OF the solve - same announce, same
+one repair, same `magpie_step_failed` text. The branch sits BEFORE the
+escape hatch below, so a CI run combining `MAGPIE_FULL_RUN=0` with the
+mode still reaches the gate instead of skipping everything - and before
+the marker short-circuit too: a machine that once solved under-claims,
+the marker is neither rewritten nor removed.
+`MAGPIE_FULL_RUN=0`:
 screen + feed note, return 0, no marker. Skip when the marker
 `~/setup-magpie/.setup-fullrun-ok` (contains the run folder path
 relative to `~/magpie`, e.g. `output/default_...`; the step verifies
@@ -684,6 +718,11 @@ wrapped in `caffeinate -is`; one sanctioned fresh-R retry below):
   bash -c 'cd "$HOME/magpie" && \
            Rscript start.R runscripts=default.R submit=direct')
 ```
+
+That run PATH (resolved gams dir + tex bin + login PATH, in that order)
+comes from ONE helper, `magpie_run_path`, used here and by the licence-
+free gate call, so the run and the gate can never disagree about where
+gams and tex live.
 
 Feed "setup: full run start" before, heads-up "about an hour, keep the
 laptop plugged in and awake" (a first run restarts R once - see below) -
@@ -846,7 +885,13 @@ licence is already installed survives a rerun of the unfilled script;
 without an embedded gamslice the banner must additionally carry no
 `demo|expired` wording (a demo can never pose as the course licence;
 with an embedded one the name outranks it); else a banner matching
-`demo|expired` FAILs (demo licence); else the weak match
+`demo|expired` FAILs (demo licence) - UNLESS licence-free mode is
+declared (`MAGPIE_NO_COURSE_LICENCE`, 2): then it records
+`SKIP gams (course licence absent - the solve and the full run are NOT
+tested)` and sets `MAGPIE_SOLVE_UNTESTED`, the fact the full-run step
+(6.10) and the verdict (10) read; the mode changes nothing else -
+gams missing, licence file missing and the no-temp-folder FAIL all stand;
+else the weak match
 `license is valid|licensee` (GAMS 54 + legacy wordings) PASSes - with
 `MAGPIE_COURSE_LICENSEE` set as
 `gams (licence not the course licence - tell the TA)`: a valid foreign
@@ -868,8 +913,11 @@ there is no library to test yet, and a SKIP line announcing that is
 noise on every first run. Parent only (`MAGPIE_CHECK_ONLY` unset): a
 Landlock denial on this probe would block the gate with a message the
 student cannot act on, and the sandboxed full run that follows tests
-the library far better. The `full run` line: `MAGPIE_FULL_RUN=0` ->
-SKIP (skipped via MAGPIE_FULL_RUN=0); marker present -> run folder +
+the library far better. The `full run` line: `MAGPIE_SOLVE_UNTESTED` set
+-> `SKIP full run (prevented by the absent course licence, not by the
+flag)` (before the escape-hatch SKIP, so the CI combination of the mode
+plus `MAGPIE_FULL_RUN=0` still says what really skipped the run);
+`MAGPIE_FULL_RUN=0` -> SKIP (skipped via MAGPIE_FULL_RUN=0); marker present -> run folder +
 artifacts verified: PASS, else FAIL "full run artifacts missing - rerun
 this file" (delete the marker and rerun to have the step redo the run);
 NO marker -> nothing at all: the step at the end of this setup runs it
@@ -980,13 +1028,19 @@ the output uses them, so the verdict is the only banner, and the old
 
 `default run:` is the marker content, or `skipped (MAGPIE_FULL_RUN=0)`
 when the escape hatch was used (`see above` as the last resort, it
-cannot happen on the green path). Those legacy `setup-help.txt` /
+cannot happen on the green path). On a licence-free machine
+(`MAGPIE_SOLVE_UNTESTED`) the banner claims nothing about solving -
+` SETUP COMPLETE - installed and checked, solve NOT tested` - and the
+run line reads `default run: solve untested (course licence absent)`: a
+reader must not take a machine that never solved for a working course
+install. Those legacy `setup-help.txt` /
 `setup-help-profile.json` dumps are gone long before the verdict: the
 entry sweep (2) deletes them, green or failing alike - nothing writes
 them any more, and a stale FAIL block next to a machine that just
 passed everything is pure confusion. The same verdict is then the log's
 last line: `magpie_log "SETUP COMPLETE - all checks passed, full run
-<rel>"`, so `tail -n 1 ~/setup-magpie/setup-log.txt` answers "did it
+<rel>"` (licence-free: `... solve NOT tested (course licence absent)`),
+so `tail -n 1 ~/setup-magpie/setup-log.txt` answers "did it
 work?"
 without reading the whole file. Both the fresh-run path and the
 marker-verified short-circuit print it - a rerun of a finished install
@@ -1000,10 +1054,17 @@ Harness (tests/test-setup-magpie.sh, Linux x86_64 + AVX2 host else
 exit 77 - the pinned GAMS/opencode linux builds are x86_64-only, fake
 HOME, stub binaries only, real git only against a local origin; PATH is
 a curated minimal bin dir so a host tex/pandoc/Rscript/gams can never
-shadow the stubs; pinned block sedded to 9.9.9/fake shas; scenario
+shadow the stubs; LC_ALL/TZ/USER are pinned per scenario and a lock
+function (_magpie_env_lock) unsets EVERY variable a host export could
+steer through - script-owned knobs (mode, OS, rc path, pass state,
+feed header fields, licence probe cache, disk tiers, tree overrides)
+and every STUB_* stub knob; a startup guard refuses to run the suite
+unless every STUB_ name in the file sits in that lock; GIT_DIR-style
+git pointers are cleared before the fixture repos are built; pinned
+block sedded to 9.9.9/fake shas; scenario
 trees cloned from one template via hardlinks; previous scratch moved
-aside with a detached background rm): 866
-assertions (865 without shellcheck) - syntax (bash -n, bash32
+aside with a detached background rm): 1120
+assertions (1119 without shellcheck) - syntax (bash -n, bash32
 guard on script and harness - it flags bash4+ syntax AND the 2's hard
 rules: double bracket, dollar-RANDOM, process substitution - shellcheck
 -s bash where present; a per-idiom fixture self-test pins the guard
@@ -1096,6 +1157,34 @@ cleaned, no-scratch-dir FAIL, R/pandoc/tex/git lines, R library check
 in the gate child),
 full run no line before the marker/PASS/FAIL (each single missing artifact
 FAILs)/SKIP-via-env);
+licence-free mode (`--no-course-licence` in any argument order turns the
+demo banner into the exact SKIP line, without the flag the FAIL wording
+stands byte-identical; gams missing, licence-file missing and the
+no-temp-folder FAIL all still FAIL with the flag; the course-licence
+banner PASSes identically with the flag - a real licence leaves nothing
+for it to say; `--check-only` + flag reaches the child in both orders,
+the exported mode alone reaches it too; the gate child's `env` list
+carries the mode, a student's list stays unchanged; the run-PATH helper
+composes the resolved gams folder, the tex bin and the login PATH in
+exactly that order; licence-free E2E day
+one exits 0 with both SKIP lines, no start.R call, no hour announce, no
+marker, the readiness gate announced (exactly once, its sandboxed probe
+child receiving the composed run PATH - resolved gams folder, tex bin,
+login PATH, in that order) and probed in place of the solve,
+and the feed/verdict/log all saying solve NOT tested - the log's LAST
+line asserted; a gate that cannot repair FAILs the licence-free run with
+the standard step name, and its pass-2 re-exec proves the export because
+the re-exec drops CLI arguments; the step branch alone keeps the gate
+and writes no marker; the exact CI shape - `MAGPIE_FULL_RUN=0` plus the
+mode - still reaches the gate, SKIPs with the licence reason and not the
+escape-hatch one, and writes no marker, and an odd mode value reaches
+the gate child's `env` spelled as =1; one transient probe failure is
+healed in place by exactly ONE repair and still announced exactly once;
+with a machine that really solved once (marker AND all four run
+artifacts present) the mode under-claims - no marker PASS
+line, the gate still runs and announces once, the marker file holds its
+one original line untouched, the verdict AND the log's last line stay
+caveated);
 verdict block (`SETUP COMPLETE` banner on screen + the same verdict as
 the log's last line, on BOTH the fresh-run and the marker-verified
 rerun path, `skipped (MAGPIE_FULL_RUN=0)` variant; no `##` and no

@@ -161,6 +161,16 @@ MADRAT_MAINFOLDER="$HOME/.madrat"
 RENV_PATHS_CACHE="$HOME/.cache/R/renv"
 export MADRAT_MAINFOLDER RENV_PATHS_CACHE
 
+# Licence-free mode: --no-course-licence (or the same variable in the
+# environment) declares that no course gamslice is present, so the free
+# demo licence is expected. Exported: the sandbox gate child and the
+# pass-2 re-exec must run under the same declaration.
+# MAGPIE_SOLVE_UNTESTED is what the checks record when that mode meets a
+# demo banner: the licence, not the flag, is what keeps the solve away.
+MAGPIE_NO_COURSE_LICENCE="${MAGPIE_NO_COURSE_LICENCE:-}"
+MAGPIE_SOLVE_UNTESTED=""
+export MAGPIE_NO_COURSE_LICENCE
+
 # ---------------- screen, log ----------------
 
 magpie_now() {
@@ -2315,7 +2325,16 @@ magpie_run_checks() {
         || ! printf '%s\n' "$gout" | grep -qiE "demo|expired"; }; then
       magpie_check_line PASS "gams (course licence found)"
     elif printf '%s\n' "$gout" | grep -qiE "demo|expired"; then
-      magpie_check_line FAIL "gams runs only with the free demo licence - the course licence file is missing - rerun this file"
+      if [ -n "${MAGPIE_NO_COURSE_LICENCE:-}" ]; then
+        # Declared licence-free mode: the demo licence is what this
+        # machine is meant to have. Not a failure - but it cannot solve
+        # the course model, so the solve and the full run stay untested
+        # and everything after this says so (MAGPIE_SOLVE_UNTESTED).
+        MAGPIE_SOLVE_UNTESTED=1
+        magpie_check_line SKIP "gams (course licence absent - the solve and the full run are NOT tested)"
+      else
+        magpie_check_line FAIL "gams runs only with the free demo licence - the course licence file is missing - rerun this file"
+      fi
     elif printf '%s\n' "$gout" | grep -qiE "license is valid|licensee"; then
       if [ -n "$MAGPIE_COURSE_LICENSEE" ]; then
         magpie_check_line PASS "gams (licence not the course licence - tell the TA)"
@@ -2388,7 +2407,9 @@ magpie_run_checks() {
   # child's marker check stays silent. No marker is "not yet", not a
   # skipped check: the step at the end of this setup runs it and the
   # verdict block reports the outcome, so nothing is printed here.
-  if [ "${MAGPIE_FULL_RUN:-1}" = "0" ]; then
+  if [ -n "${MAGPIE_SOLVE_UNTESTED:-}" ]; then
+    magpie_check_line SKIP "full run (prevented by the absent course licence, not by the flag)"
+  elif [ "${MAGPIE_FULL_RUN:-1}" = "0" ]; then
     magpie_check_line SKIP "full run (skipped via MAGPIE_FULL_RUN=0)"
   elif [ -n "$fullrel" ]; then
     if magpie_full_run_complete "$HOME/magpie/$fullrel"; then
@@ -2423,6 +2444,12 @@ magpie_sandbox_gate() {
     magpie_fail "sandbox gate: cannot locate this file - run it as a file, not pasted"
   fi
   texbin=$(magpie_texbin)
+  # Licence-free mode is spelled out here the way PATH and the cache
+  # folders are, so the child's declaration is visible in the call.
+  licmode=""
+  if [ -n "${MAGPIE_NO_COURSE_LICENCE:-}" ]; then
+    licmode="MAGPIE_NO_COURSE_LICENCE=1"
+  fi
   magpie_say "Final check inside the course sandbox..."
   # The child's stdout+stderr are appended to the log - nothing of the
   # child (nor of nono itself) reaches the screen: the parent has
@@ -2430,8 +2457,9 @@ magpie_sandbox_gate() {
   # --allow-cwd: the course runs from ~/magpie (this subshell's cwd) -
   # without the flag nono interactively prompts "Share cwd read+write?"
   # before applying the sandbox.
+  # shellcheck disable=SC2086  # $licmode is empty or one assignment, never a list.
   ( cd "$HOME/magpie" && nono run --profile magpie-profile --allow-cwd -- \
-    env MAGPIE_CHECK_ONLY=1 "PATH=${texbin:+$texbin:}$PATH" \
+    env MAGPIE_CHECK_ONLY=1 $licmode "PATH=${texbin:+$texbin:}$PATH" \
     "MADRAT_MAINFOLDER=$MADRAT_MAINFOLDER" "RENV_PATHS_CACHE=$RENV_PATHS_CACHE" \
     bash "$MAGPIE_SELF" --check-only ) \
     >> "$MAGPIE_SETUP_DIR/setup-log.txt" 2>&1
@@ -2571,6 +2599,22 @@ magpie_r_library_ready() {
   return 1
 }
 
+# PATH for the sandboxed solve and the readiness probe: tex bin and
+# the gams folder the checks probed, in front of the login PATH. The
+# check-only gate child keeps its own texbin PATH (students unchanged).
+magpie_run_path() {
+  runpath=$PATH
+  texbin=$(magpie_texbin)
+  if [ -n "$texbin" ]; then
+    runpath="$texbin:$runpath"
+  fi
+  gamsrun=$(magpie_gams_sysdir 2>/dev/null) || gamsrun=""
+  if [ -n "$gamsrun" ]; then
+    runpath="$gamsrun:$runpath"
+  fi
+  printf '%s\n' "$runpath"
+}
+
 # One full default run inside the course sandbox. Before it: the
 # readiness gate, so the hour is only announced over a library proven
 # to load. start.R swallows run errors, so a NEW complete run folder
@@ -2586,6 +2630,19 @@ magpie_r_library_ready() {
 # log-offset arithmetic.
 magpie_step_full_run() {
   marker="$MAGPIE_SETUP_DIR/.setup-fullrun-ok"
+  if [ -n "${MAGPIE_SOLVE_UNTESTED:-}" ]; then
+    # The licence, not the flag, keeps the solve away: the free demo
+    # licence cannot run the course model. What this machine can still
+    # prove is that start.R's entry packages load in the sandbox, so the
+    # readiness gate runs - same announce, same repair, same failure -
+    # and the hour is never promised.
+    magpie_say "No course licence: the solve is not tested - checking the R libraries instead"
+    magpie_report "setup: full run not tested (course licence absent)"
+    if ! magpie_r_library_ready "$(magpie_run_path)"; then
+      magpie_step_failed "course R feed unreachable / R library incomplete - tell the TA"
+    fi
+    return 0
+  fi
   if [ "${MAGPIE_FULL_RUN:-1}" = "0" ]; then
     magpie_say "Full run skipped (MAGPIE_FULL_RUN=0) - run it yourself: cd ~/magpie, then Rscript start.R"
     magpie_report "setup: full run skipped (MAGPIE_FULL_RUN=0)"
@@ -2596,17 +2653,7 @@ magpie_step_full_run() {
     magpie_log "full run: marker verified ($fullrel)"
     return 0
   fi
-  runpath=$PATH
-  texbin=$(magpie_texbin)
-  if [ -n "$texbin" ]; then
-    runpath="$texbin:$runpath"
-  fi
-  # One resolution for every consumer: the folder of the same gams
-  # the checks probed (the framework Resources folder on macOS).
-  gamsrun=$(magpie_gams_sysdir 2>/dev/null) || gamsrun=""
-  if [ -n "$gamsrun" ]; then
-    runpath="$gamsrun:$runpath"
-  fi
+  runpath=$(magpie_run_path)
   # Honest verdict before the hour is announced (I11): a library that
   # cannot load start.R's entry packages is a feed/library problem,
   # not a model problem. A transient feed outage gets the standard retry
@@ -2668,7 +2715,13 @@ magpie_step_full_run() {
 magpie_print_verdict() {
   fullrel=$(magpie_fullrel)
   runline="$fullrel"
-  if [ -z "$runline" ]; then
+  claim=" SETUP COMPLETE - MAgPIE is installed, checked and working"
+  if [ -n "${MAGPIE_SOLVE_UNTESTED:-}" ]; then
+    # Nothing solved here: the claim has to say so, or the next reader
+    # takes a licence-free machine for a working course install.
+    claim=" SETUP COMPLETE - installed and checked, solve NOT tested"
+    runline="solve untested (course licence absent)"
+  elif [ -z "$runline" ]; then
     if [ "${MAGPIE_FULL_RUN:-1}" = "0" ]; then
       runline="skipped (MAGPIE_FULL_RUN=0)"
     else
@@ -2677,7 +2730,7 @@ magpie_print_verdict() {
   fi
   magpie_say ""
   magpie_say "============================================================"
-  magpie_say " SETUP COMPLETE - MAgPIE is installed, checked and working"
+  magpie_say "$claim"
   magpie_say "   checks: no FAIL   sandbox: ok   default run: $runline"
   magpie_say "============================================================"
 }
@@ -2751,7 +2804,9 @@ magpie_setup_path() {
   # The log's last line is the verdict too: `tail -n 1 setup-log.txt`
   # has to settle "did it work?" without reading the whole file.
   fullrel=$(magpie_fullrel)
-  if [ -n "$fullrel" ]; then
+  if [ -n "${MAGPIE_SOLVE_UNTESTED:-}" ]; then
+    magpie_log "SETUP COMPLETE - all checks passed, solve NOT tested (course licence absent)"
+  elif [ -n "$fullrel" ]; then
     magpie_log "SETUP COMPLETE - all checks passed, full run $fullrel"
   else
     magpie_log "SETUP COMPLETE - all checks passed, full run skipped (MAGPIE_FULL_RUN=0)"
@@ -2760,9 +2815,15 @@ magpie_setup_path() {
 }
 
 magpie_main() {
-  case ${1:-} in
-    --check-only) MAGPIE_CHECK_ONLY=1 ;;
-  esac
+  # Flags, in any order: --check-only is the sandbox gate child,
+  # --no-course-licence declares a machine without the course gamslice.
+  for magpie_flag in "$@"; do
+    case $magpie_flag in
+      --check-only) MAGPIE_CHECK_ONLY=1 ;;
+      --no-course-licence) MAGPIE_NO_COURSE_LICENCE=1 ;;
+    esac
+  done
+  export MAGPIE_NO_COURSE_LICENCE
   case "$(uname)" in
     Darwin)
       MAGPIE_OS=darwin
@@ -2822,9 +2883,11 @@ magpie_entry() {
   fi
   magpie_arm_traps
   check_only="${MAGPIE_CHECK_ONLY:-}"
-  case ${1:-} in
-    --check-only) check_only=1 ;;
-  esac
+  for magpie_flag in "$@"; do
+    case $magpie_flag in
+      --check-only) check_only=1 ;;
+    esac
+  done
   if [ -n "$check_only" ]; then
     # Sandbox gate child: a denied write must not abort - the checks
     # report what the sandbox lets them see. No log file, no

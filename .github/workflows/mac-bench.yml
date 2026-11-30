@@ -1,0 +1,313 @@
+# Maintainer tooling, not course material. Nothing here runs unless someone with
+# write access dispatches it by hand. The committed file holds no GAMS licence
+# and never posts to the course feed.
+#
+# Purpose: run setup-magpie.sh on a real Apple-silicon Mac with real installers
+# and hand the whole machine state back as an artifact.
+# Usage: gh workflow run mac-bench.yml --ref <branch> -f mode=setup-no-run -f tag=note
+#        GitHub only offers the button once this file is on the default branch.
+# Licence: none. There is no licence channel here at all - no secret, no paste,
+# no committed licence file - and the free demo licence a fresh GAMS install
+# carries is not a substitute, because it cannot solve the course model. So
+# every setup step runs with --no-course-licence: the licence line becomes
+# a SKIP, and CI proves everything that reaches short of the solve - the real
+# installs, the sandbox gate on real macOS, and the R library readiness gate.
+# The solve itself is verified on course machines, where the licence lives.
+# The free-form pre/post/tag dispatch inputs are visible (event payload, step
+# logs, artifact name): they must NEVER carry a licence or any secret, and this
+# workflow has no other channel to hide one in.
+# The runners give this job passwordless sudo, so the script's sudo warm-up,
+# keepalive and sudo -k handling are NOT what this bench exercises.
+# Local check: python3 -c "import yaml; yaml.safe_load(open('.github/workflows/mac-bench.yml'))" - needs PyYAML (pip install pyyaml; offline here: PYTHONPATH=.tmp/pylibs)
+name: mac-bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: macOS runner
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+      mode:
+        description: How far to go (no licence, so never the solve)
+        type: choice
+        default: setup-no-run
+        options:
+          - setup-no-run
+          - check-only
+      reclaim_disk:
+        description: Delete Xcode and Android when free space is low
+        type: boolean
+        default: true
+      clean_path:
+        description: Hide Homebrew from PATH (student-like)
+        type: boolean
+        default: true
+      pre:
+        description: bash to run before setup (write access only) - never a licence or secret
+        type: string
+        default: ""
+      post:
+        description: bash to run after setup, before collecting - never a licence or secret
+        type: string
+        default: ""
+      tag:
+        description: artifact name suffix
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# Dispatches are deliberately serialised: one bench owns the machine at a time.
+concurrency:
+  group: mac-bench
+  cancel-in-progress: false
+
+env:
+  WORK: ${{ github.workspace }}/.tmp/_ci
+
+jobs:
+  mac:
+    name: ${{ inputs.image }} ${{ inputs.mode }}
+    runs-on: ${{ inputs.image }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: inventory
+        run: |
+          mkdir -p "$WORK"
+          {
+            date -u
+            sw_vers
+            uname -a
+            /bin/bash --version | head -1
+            echo "PATH=$PATH"
+            echo "HOME=$HOME USER=$USER"
+            xcode-select -p || echo "no xcode-select path"
+            clang --version | head -1
+            sysctl -n hw.ncpu hw.memsize
+            df -k / "$HOME"
+            sudo -n true && echo "sudo: passwordless" || echo "sudo: prompt"
+            csrutil status || true
+            tools="git curl pandoc R Rscript gfortran gfortran-13 brew gams nono \
+                   opencode latex pdflatex"
+            for c in $tools; do
+              printf '%-12s %s\n' "$c" "$(command -v "$c" || echo -)"
+            done
+            # What the student-like PATH resolves - a mirror of the
+            # run-setup.sh wrapper: with clean_path=1 this, not the runner
+            # PATH above, is the environment setup actually sees.
+            echo "clean PATH:"
+            (
+              PATH="$HOME/.opencode/bin:$HOME/.nono/bin:$HOME/.local/bin"
+              PATH="$PATH:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+              export PATH
+              for c in $tools; do
+                printf '%-12s %s\n' "$c" "$(command -v "$c" || echo -)"
+              done
+            )
+            pkgutil --pkgs | grep -iE 'gams|R-|pandoc|tinytex' || echo "no course pkgs"
+            ls /Applications
+          } > "$WORK/00-inventory.txt" 2>&1
+          cat "$WORK/00-inventory.txt"
+
+      - name: reclaim disk
+        if: inputs.reclaim_disk
+        run: |
+          {
+            df -k "$HOME"
+            free_gb=$(df -Pk "$HOME" | awk 'NR==2 {print int($4/1024/1024)}')
+            case "$free_gb" in ''|*[!0-9]*) free_gb=unknown ;; esac
+            echo "free: ${free_gb} GB"
+            if [ "$free_gb" = unknown ] || [ "$free_gb" -ge 20 ]; then
+              echo "enough space for the 18 GB warn gate (or unreadable) - nothing deleted"
+            else
+              # The CLT holds the compilers, Xcode.app is just bulk we never
+              # need - but only delete it when the CLT clang truly exists.
+              # Otherwise xcode-select -s would fail while -p still pointed
+              # at the deleted Xcode, and the script's toolchain detection
+              # would be lied to.
+              if [ -x /Library/Developer/CommandLineTools/usr/bin/clang ]; then
+                sudo rm -rf /Applications/Xcode*.app || true
+                sudo xcode-select -s /Library/Developer/CommandLineTools || true
+              else
+                echo "no CLT clang - keeping Xcode.app, it holds the compilers"
+              fi
+              xcode-select -p || echo "no xcode-select path"
+              clang --version | head -1
+              rm -rf "$HOME/Library/Developer/CoreSimulator" "$HOME/Library/Android" \
+                     "$HOME/hostedtoolcache" "$HOME/.cache" || true
+              df -k "$HOME"
+            fi
+          } > "$WORK/01-disk.txt" 2>&1
+          cat "$WORK/01-disk.txt"
+
+      - name: pre snippet
+        if: inputs.pre != ''
+        continue-on-error: true
+        # Dispatch free text: visible in the run's event payload.
+        # Never pipe a licence or secret through it.
+        env:
+          PRE: ${{ inputs.pre }}
+        run: bash -c "$PRE" > "$WORK/02-pre.txt" 2>&1
+
+      - name: stage feed-disabled copy and runner
+        run: |
+          # STATUS_URL is a source-time constant: run a copy with the feed off,
+          # exactly like the offline harness. No CI log reaches the students.
+          sed 's|^STATUS_URL=.*|STATUS_URL=""|' setup-magpie.sh > "$WORK/magpie-nofeed.sh"
+          chmod +x "$WORK/magpie-nofeed.sh"
+          # Fail hard unless the copy's line-start STATUS_URL assignment is the empty one.
+          # A hidden re-assignment elsewhere would break the harness's own feed tests first.
+          if ! grep -q '^STATUS_URL=""$' "$WORK/magpie-nofeed.sh" \
+             || grep -E '^STATUS_URL=([^"]|"[^"])' "$WORK/magpie-nofeed.sh"; then
+            echo "feed not disabled in the copy" >&2
+            exit 1
+          fi
+          cat > "$WORK/run-setup.sh" <<'EOS'
+          #!/bin/bash
+          # No Homebrew in PATH: its gfortran would hide the pinned pkg step.
+          if [ "${MAGPIE_CI_CLEAN_PATH:-1}" = "1" ]; then
+            PATH="$HOME/.opencode/bin:$HOME/.nono/bin:$HOME/.local/bin"
+            PATH="$PATH:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            export PATH
+          fi
+          script=$1
+          shift
+          out=${OUT:-10-setup}
+          set +e
+          bash "$script" "$@" 2>&1 | tee "$WORK/$out.txt"
+          echo "${PIPESTATUS[0]}" > "$WORK/$out-rc.txt"
+          EOS
+          chmod +x "$WORK/run-setup.sh"
+
+      - name: setup, no default run
+        if: inputs.mode == 'setup-no-run'
+        timeout-minutes: 120
+        env:
+          MAGPIE_FULL_RUN: "0"
+          MAGPIE_CI_CLEAN_PATH: ${{ inputs.clean_path && '1' || '0' }}
+          OUT: 10-setup
+        # --no-course-licence: no licence exists here. The demo licence
+        # then SKIPs instead of FAILing, which is what lets the run
+        # reach the sandbox gate and the R library readiness gate.
+        run: bash "$WORK/run-setup.sh" "$WORK/magpie-nofeed.sh" --no-course-licence
+
+      - name: check only
+        if: inputs.mode == 'check-only'
+        timeout-minutes: 120
+        env:
+          MAGPIE_CI_CLEAN_PATH: ${{ inputs.clean_path && '1' || '0' }}
+          OUT: 11-check
+        run: bash "$WORK/run-setup.sh" "$WORK/magpie-nofeed.sh" --check-only --no-course-licence
+
+      - name: post snippet
+        if: inputs.post != ''
+        continue-on-error: true
+        # Dispatch free text: visible in the run's event payload.
+        # Never pipe a licence or secret through it.
+        env:
+          POST: ${{ inputs.post }}
+        run: bash -c "$POST" > "$WORK/20-post.txt" 2>&1
+
+      - name: verify again with --check-only
+        if: inputs.mode != 'check-only'
+        continue-on-error: true
+        env:
+          MAGPIE_CI_CLEAN_PATH: ${{ inputs.clean_path && '1' || '0' }}
+          OUT: 30-verify
+        # Same flag as the setup step: parent and verify must agree on
+        # which licence state this machine is declared to have.
+        run: bash "$WORK/run-setup.sh" "$WORK/magpie-nofeed.sh" --check-only --no-course-licence
+
+      - name: collect
+        if: always()
+        run: |
+          b="$WORK/bundle"
+          mkdir -p "$b"
+          cp "$WORK"/[0-9]*.txt "$b"/ 2>/dev/null || true
+          cp "$WORK"/*-rc.txt "$b"/ 2>/dev/null || true
+          cp "$HOME/setup-magpie/setup-log.txt" "$b/90-setup-log.txt" 2>/dev/null || true
+          ls -la "$HOME/setup-magpie" > "$b/91-workdir.txt" 2>&1 || true
+          cp "$HOME/.config/nono/profiles/magpie-profile.json" "$b/magpie-profile.json" \
+            2>/dev/null || true
+          ls -laR "$HOME/.config/nono" "$HOME/.config/opencode" > "$b/92-config.txt" 2>&1 || true
+          cp "$HOME/.Renviron" "$b/93-Renviron.txt" 2>/dev/null || true
+          cp "$HOME/.Rprofile" "$b/94-Rprofile.txt" 2>/dev/null || true
+          cp "$HOME/.zshrc" "$b/95-zshrc.txt" 2>/dev/null || true
+          {
+            df -k /
+            sw_vers
+            git -C "$HOME/magpie" log -1 --oneline 2>&1 || echo "no magpie clone"
+            if [ -x "$HOME/.nono/bin/nono" ]; then
+              "$HOME/.nono/bin/nono" --version
+            elif command -v nono >/dev/null 2>&1; then
+              nono --version
+            else
+              echo "nono not found"
+            fi
+          } > "$b/96-state.txt" 2>&1
+          # Script-pinned data dirs (not OS defaults): renv cache and madrat folder.
+          du -sh "$HOME/Library/TinyTeX" "$HOME/.cache/R/renv" "$HOME/.madrat" \
+            > "$b/97-du.txt" 2>&1 || true
+          tail -60 "$HOME/setup-magpie/setup-log.txt" > "$b/98-log-tail.txt" 2>&1 || true
+          # What a failed or hung library gate left behind: a bounded tail
+          # per run. No .lst files - their headers carry licensee and licence id.
+          n=0
+          for f in "$HOME"/magpie/output/*/full.log; do
+            [ -f "$f" ] || continue
+            n=$((n + 1))
+            d=${f%/full.log}
+            tail -200 "$f" > "$b/99-full-$n-${d##*/}.txt" 2>&1 || true
+          done
+          # Process snapshot: what was still running when the job ended.
+          ps -axo pid,ppid,etime,command > "$b/99-ps.txt" 2>&1 || true
+          cat "$b/98-log-tail.txt"
+
+      - name: artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ inputs.image }}-${{ github.run_number }}${{ inputs.tag && format('-{0}', inputs.tag) || '' }}
+          path: ${{ env.WORK }}/bundle
+          retention-days: 14
+
+      - name: verdict
+        if: always()
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in
+            setup-no-run) f="$WORK/10-setup-rc.txt"; s="$WORK/10-setup.txt" ;;
+            *) f="$WORK/11-check-rc.txt"; s="$WORK/11-check.txt" ;;
+          esac
+          rc=$(cat "$f" 2>/dev/null || echo 1)
+          case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
+          # Green here means "everything that works without a licence
+          # worked" - and that is only true if the licence line really is
+          # the SKIP line. Should a real macOS GAMS ever present its demo
+          # banner as a course licence, the checks would PASS on a false
+          # claim: that run must go red, not into the artifact as a pass.
+          if [ "$rc" = 0 ] \
+            && ! grep -q 'SKIP gams (course licence absent' "$s" 2>/dev/null; then
+            echo "licence line is not the SKIP line in $s - a licence-free run must say so" >&2
+            rc=1
+          fi
+          # In setup mode the R library readiness gate is what this run
+          # proves in place of the solve: a green run that never
+          # announced the probe silently skipped it and must not be green.
+          if [ "$MODE" = setup-no-run ] \
+            && [ "$rc" = 0 ] \
+            && ! grep -q 'installing R packages' "$s" 2>/dev/null; then
+            echo "library gate not announced in $s - the licence-free setup must probe the R libraries" >&2
+            rc=1
+          fi
+          # Show the re-check rc next to the setup rc: a green setup with a
+          # failing verify must be visible without opening the step log.
+          vrc=$(cat "$WORK/30-verify-rc.txt" 2>/dev/null || echo "missing")
+          echo "setup exit: $rc  verify exit: $vrc"
+          exit "$rc"

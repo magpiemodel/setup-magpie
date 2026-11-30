@@ -6,8 +6,11 @@ umask 077
 
 # Hermetic git: the tests create their own repos; the host's global or
 # system gitconfig must never participate (git dies outright on an
-# unreadable ~/.gitconfig, e.g. under a sandbox).
+# unreadable ~/.gitconfig, e.g. under a sandbox). GIT_DIR-style
+# pointers are cleared before the fixture repos are built: a leaked
+# one would break the harness bootstrap itself.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG GIT_CONFIG_COUNT
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT="$HERE/../setup-magpie.sh"
@@ -761,6 +764,9 @@ new_env() {
 base_env() {
   export HOME="$FAKE_HOME"
   export PATH="$FAKE_BIN:$MINBIN"
+  # Deterministic display and tool messages: no host locale, timezone
+  # or account name may shift scenario output.
+  export LC_ALL=C TZ=UTC USER=student
   export MAGPIE_RETRY_SECS=0 MAGPIE_RETRY_SECS2=0 MAGPIE_PASS_SECS=0
   export MAGPIE_KEEPALIVE_SECS=0.05 MAGPIE_SUDO_RETRY_SECS=0
   export MAGPIE_MAGPIE_URL="file://$STATE/origin.git"
@@ -768,9 +774,64 @@ base_env() {
   # the host's /etc/os-release. Scenario args may re-export
   # MAGPIE_OS_RELEASE (they are applied after this default).
   export MAGPIE_OS_RELEASE="$STATE/os-release"
+  _magpie_env_lock
   unset MAGPIE_SOURCED MAGPIE_SELF MAGPIE_PASS MAGPIE_PASS1_STEP MAGPIE_PACK_FORCE
   unset MAGPIE_CHECK_ONLY STUB_GAMS_BANNER MAGPIE_FULL_RUN
+  unset MAGPIE_NO_COURSE_LICENCE MAGPIE_SOLVE_UNTESTED
+  unset MAGPIE_OS MAGPIE_RC
 }
+
+# Env hermeticity lock: every variable a host export could steer the
+# sourced script or the stubs through, cleared for every scenario.
+# Round 3 found MAGPIE_OS leaking through an FN_BODY default; this is
+# the systematic closure of that whole class. Scenario args are
+# exported AFTER base_env, so deliberate overrides keep working.
+_magpie_env_lock() {
+  # ENV stays untouched: it is the harness scratch-dir variable, and
+  # non-interactive sh children never read the ENV startup file anyway.
+  unset BASH_ENV CDPATH GLOBIGNORE POSIXLY_CORRECT
+  unset MAGPIE_SANDBOX_CHILD HU_API_KEY
+  unset MAGPIE_LIC_MISSING MAGPIE_PKG_GDIR MAGPIE_REPORT_SEQ
+  unset MAGPIE_SETUP_VERSION MAGPIE_FAIL_POSTED MAGPIE_HANDLE
+  unset MAGPIE_DISK_WARN_GB MAGPIE_DISK_ABORT_GB
+  unset MAGPIE_GFORTRAN_DIR MAGPIE_GFORTRAN_DIR_NEW
+  unset MAGPIE_GAMS_FRAMEWORK_DIR MAGPIE_TOOLCHAIN_DIRS
+  unset MAGPIE_TOOLCHAIN_DIRS_DARWIN MAGPIE_DPKG_DIRS
+  unset STUB_APT_FAIL STUB_APT_INSTALL_FAILS STUB_BAD_ARCHIVE
+  unset STUB_BAD_GAMS STUB_BAD_NONO STUB_CURL_DL_FAILS STUB_DF_AVAIL_KB
+  unset STUB_DPKG_HALF STUB_DPKG_MISSING STUB_FC_PATH STUB_FEED_FAIL
+  unset STUB_FULLRUN_CAPTURE STUB_FULLRUN_CRASH STUB_FULLRUN_FAIL
+  unset STUB_FULLRUN_NOTHING STUB_FULLRUN_NO_OUTPUT STUB_FULLRUN_ONEFRAME
+  unset STUB_FULLRUN_RESTART STUB_FULLRUN_RSCRIPT_EXIT STUB_GF_TARGET
+  unset STUB_GAMS_BANNER STUB_HYDRATE_EXIT STUB_ID_ROOT STUB_INSTALLER_FAIL
+  unset STUB_NONO_GATE_EXIT STUB_NONO_PULL_FAILS STUB_NONO_PULL_WRONG_VER
+  unset STUB_NONO_VALIDATE_ERR STUB_NONO_VALIDATE_EXIT STUB_PROBE_FAILS
+  unset STUB_RENV_EXIT STUB_R_OLD STUB_SUDO_AS_ROOT STUB_SUDO_N_OK
+  unset STUB_SUDO_V_FAILS STUB_TINYTEX_ROOT STUB_TINYTEX_VERSION
+  unset STUB_XCODE_SELECT
+}
+
+# Completeness guard for the lock: every STUB_ knob this file contains
+# must also sit inside _magpie_env_lock. A new stub knob that skips
+# the lock would leak the moment a maintainer exports it - so refuse
+# to run at all rather than test a poisoned environment.
+_magpie_env_lock_seals() {
+  local covered missing v
+  covered=$(sed -n '/^_magpie_env_lock()/,/^}/p' "$HERE/test-setup-magpie.sh" \
+    | tr '\n' ' ')
+  missing=""
+  for v in $(grep -oE 'STUB_[A-Z0-9_]+' "$HERE/test-setup-magpie.sh" | sort -u); do
+    case " $covered " in
+      *" $v "*) ;;
+      *) missing="$missing $v" ;;
+    esac
+  done
+  [ -z "$missing" ] || { echo "STUB knobs missing from _magpie_env_lock:$missing" >&2; return 1; }
+}
+
+if ! _magpie_env_lock_seals; then
+  exit 1
+fi
 
 fill_pins() {
   OPENCODE_VERSION=9.9.9
@@ -3481,6 +3542,329 @@ FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_run_checks' \
 ret_is "gate child stays green" 0
 grep_no "no library line in the child" "$STATE/screen.txt" "R libraries"
 grep_no "probe never runs in the child" "$STATE/rscript.log" "library(lucode2)"
+
+# ============================================================
+sec "licence-free mode (--no-course-licence)"
+# ============================================================
+# A CI runner (or any machine) without the course gamslice: the flag
+# keeps everything that does not need a licence running. The demo
+# licence SKIPs instead of FAILing, so the sandbox gate is reachable,
+# and the library-readiness gate runs in place of the solve. Without
+# the flag the student path stays byte-identical.
+LIC_SKIP='^SKIP gams (course licence absent - the solve and the full run are NOT tested)$'
+RUN_SKIP='SKIP full run (prevented by the absent course licence, not by the flag)'
+LIC_FAIL='^FAIL gams runs only with the free demo licence - the course licence file is missing - rerun this file$'
+
+# End-to-end run with real command-line flags: NAME=value arguments are
+# exported, the rest go to the script as arguments.
+run_e2e_flags() {
+  (
+    base_env
+    flags=""
+    for a in "$@"; do
+      case $a in
+        *=*) export "$a" ;;
+        *) flags="$flags $a" ;;
+      esac
+    done
+    # shellcheck disable=SC2086  # flags are single words, never paths.
+    bash "$E2E_SCRIPT" $flags > "$STATE/screen.txt" 2> "$STATE/screen_err.txt"
+  )
+  RET=$?
+}
+
+# The flag turns the demo licence into the SKIP line; nothing FAILs.
+new_env
+make_tools
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_run_checks' \
+  run_fn MAGPIE_NO_COURSE_LICENCE=1 STUB_GAMS_BANNER="$DEMO_BANNER"
+ret_is "flag: demo licence no longer blocks the checks" 0
+grep_ok "licence SKIP line" "$STATE/screen.txt" "$LIC_SKIP"
+grep_no "no licence FAIL with the flag" "$STATE/screen.txt" "FAIL gams"
+cnt_is "exactly one gams SKIP line" '^SKIP gams ' "$STATE/screen.txt" 1
+# Without the flag today's FAIL text stands, byte for byte.
+new_env
+make_tools
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_run_checks' \
+  run_fn STUB_GAMS_BANNER="$DEMO_BANNER"
+ret_is "no flag: demo licence still FAILs" 1
+grep_ok "exact FAIL line unchanged" "$STATE/screen.txt" "$LIC_FAIL"
+grep_no "no SKIP licence line without the flag" "$STATE/screen.txt" "SKIP gams"
+# The flag covers the demo case ONLY: every other licence outcome stands.
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_run_checks' \
+  run_fn MAGPIE_NO_COURSE_LICENCE=1
+ret_is "flag: gams still missing -> FAIL" 1
+grep_ok "gams not installed FAILs with the flag" "$STATE/screen.txt" \
+  "^FAIL gams not installed - rerun this file$"
+new_env
+make_tools
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_run_checks' \
+  run_fn MAGPIE_NO_COURSE_LICENCE=1 STUB_GAMS_BANNER="*** Error: no license file found"
+ret_is "flag: licence file missing -> FAIL" 1
+grep_ok "licence file FAIL line unchanged" "$STATE/screen.txt" \
+  "^FAIL gams found but its licence file is missing - rerun this file$"
+new_env
+make_tools
+cat > "$FAKE_BIN/mktemp" <<'EOS'
+#!/bin/sh
+exit 1
+EOS
+chmod 755 "$FAKE_BIN/mktemp"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_run_checks' \
+  run_fn MAGPIE_NO_COURSE_LICENCE=1 STUB_GAMS_BANNER="$DEMO_BANNER"
+ret_is "flag: no temp folder still FAILs" 1
+grep_ok "temp folder FAIL line unchanged" "$STATE/screen.txt" \
+  "^FAIL gams licence check needs a temp folder - free space in /tmp and rerun this file$"
+# A banner that carries the course licensee still PASSes exactly as
+# today: with a real licence the flag has nothing to say.
+new_env
+make_tools
+SRC="$ENV/magpie_lic.sh"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_run_checks' \
+  run_fn MAGPIE_NO_COURSE_LICENCE=1
+ret_is "flag: course licence banner PASSes as today" 0
+grep_ok "course licence PASS unchanged" "$STATE/screen.txt" \
+  "^PASS gams (course licence found)$"
+grep_no "no SKIP line when the licence is real" "$STATE/screen.txt" "SKIP gams"
+grep_no "no untested-solve wording when the licence is real" "$STATE/screen.txt" \
+  "course licence absent"
+# The mode reaches the check-only child, by flag or by exported mode:
+# the gate's re-exec must not FAIL on the licence either.
+new_env
+make_tools
+(
+  base_env
+  STUB_GAMS_BANNER="$DEMO_BANNER" bash "$ENV/magpie.sh" \
+    --check-only --no-course-licence > "$STATE/screen.txt" 2>&1
+)
+RET=$?
+ret_is "flagged child tolerates the demo licence" 0
+grep_ok "child SKIP line" "$STATE/screen.txt" "$LIC_SKIP"
+grep_no "child does not FAIL on the licence" "$STATE/screen.txt" "FAIL gams"
+new_env
+make_tools
+(
+  base_env
+  STUB_GAMS_BANNER="$DEMO_BANNER" bash "$ENV/magpie.sh" \
+    --no-course-licence --check-only > "$STATE/screen.txt" 2>&1
+)
+RET=$?
+ret_is "flag before --check-only is still the child" 0
+grep_ok "reversed flag order SKIPs the licence" "$STATE/screen.txt" "$LIC_SKIP"
+new_env
+make_tools
+(
+  base_env
+  STUB_GAMS_BANNER="$DEMO_BANNER" MAGPIE_CHECK_ONLY=1 MAGPIE_NO_COURSE_LICENCE=1 \
+    bash "$ENV/magpie.sh" --check-only > "$STATE/screen.txt" 2>&1
+)
+RET=$?
+ret_is "exported mode alone reaches the child" 0
+grep_ok "env-only mode SKIPs the licence" "$STATE/screen.txt" "$LIC_SKIP"
+# The gate spells the mode into the child's env list, and leaves that
+# list exactly as it was for a student.
+new_env
+make_tools
+put_nono
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_SELF=/bin/true; magpie_take_lock; magpie_sandbox_gate' \
+  run_fn MAGPIE_NO_COURSE_LICENCE=1
+ret_is "gate runs with the mode" 0
+grep_ok "gate child env carries the mode" "$STATE/nono.log" "MAGPIE_NO_COURSE_LICENCE=1"
+new_env
+make_tools
+put_nono
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_SELF=/bin/true; magpie_take_lock; magpie_sandbox_gate' run_fn
+ret_is "gate runs without the mode" 0
+grep_no "no mode in a student gate child" "$STATE/nono.log" "MAGPIE_NO_COURSE_LICENCE"
+new_env
+make_tools
+put_nono
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_SELF=/bin/true; magpie_take_lock; magpie_sandbox_gate' \
+  run_fn MAGPIE_NO_COURSE_LICENCE=weird-value
+ret_is "gate runs with a mode of any value" 0
+grep_ok "mode spelled to the child as =1" "$STATE/nono.log" \
+  "MAGPIE_NO_COURSE_LICENCE=1 "
+grep_no "raw mode value never in the env list" "$STATE/nono.log" "weird-value"
+# The shared run-PATH helper (spec 6.10): resolved gams folder first,
+# tex folder second, login PATH last - one string for solve and gate.
+new_env
+make_tools
+FN_BODY='MAGPIE_OS=linux; rp=$(magpie_run_path)
+case $rp in
+  "$FAKE_BIN:$FAKE_BIN:$PATH") echo RPATH_ORDER_OK > "$STATE/runpath.txt" ;;
+  *) echo "RPATH_BAD:$rp" > "$STATE/runpath.txt" ;;
+esac' run_fn
+grep_ok "run path: gams dir, tex bin, login PATH in order" \
+  "$STATE/runpath.txt" "RPATH_ORDER_OK"
+# The licence-free day: green, the readiness gate in place of the solve,
+# and every closing line honest about what stayed untested.
+new_env
+E2E_SCRIPT="$ENV/magpie.sh"
+run_e2e_flags --no-course-licence STUB_GAMS_BANNER="$DEMO_BANNER"
+ret_is "licence-free day one exits 0" 0
+S="$STATE/screen.txt"
+grep_ok "licence SKIP on screen" "$S" "$LIC_SKIP"
+grep_ok "full run SKIP line" "$S" "$RUN_SKIP"
+grep_no "no start.R invocation" "$STATE/rscript.log" "runscripts=default.R"
+grep_no "no hour announce without a licence" "$S" "full magpie run, about an hour"
+grep_no "no full run start feed" "$STATE/feed.log" "setup: full run start"
+nofile_ok "no full run marker" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+grep_ok "library gate announce" "$S" "installing R packages, about 10-30 min"
+cnt_is "readiness gate announced exactly once" "installing R packages" "$S" 1
+grep_ok "readiness child gets the run PATH" "$STATE/nono.log" \
+  "PATH=$FAKE_HOME/gams/.*library(lucode2)"
+grep_ok "library probe ran" "$STATE/rscript.log" "library(lucode2)"
+grep_ok "sandbox gate ran" "$STATE/nono.log" "--profile magpie-profile"
+grep_ok "gate child got the mode" "$STATE/nono.log" "MAGPIE_NO_COURSE_LICENCE=1"
+grep_ok "sandbox gate passed on screen" "$S" "OK: sandbox check passed"
+grep_ok "not tested feed note" "$STATE/feed.log" \
+  "setup: full run not tested (course licence absent)"
+grep_no "plain working claim never on screen" "$S" \
+  "MAgPIE is installed, checked and working"
+grep_ok "caveat in the verdict block" "$S" "solve NOT tested"
+grep_ok "verdict run line" "$S" "default run: solve untested (course licence absent)"
+grep_no "no unqualified completion claim in the log" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "SETUP COMPLETE - all checks passed, full run"
+if tail -n 1 "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  | grep -q "SETUP COMPLETE - all checks passed, solve NOT tested (course licence absent)"; then
+  ok "log's last line carries the solve caveat"
+else
+  no "log's last line carries the solve caveat \
+[got: $(tail -n 1 "$FAKE_HOME/setup-magpie/setup-log.txt")]"
+fi
+# The exact shape of the CI step: the mode together with the escape
+# hatch. The mode branch comes first, so the gate is still reached and
+# the SKIP line names the licence, not the flag.
+new_env
+E2E_SCRIPT="$ENV/magpie.sh"
+run_e2e_flags --no-course-licence MAGPIE_FULL_RUN=0 STUB_GAMS_BANNER="$DEMO_BANNER"
+ret_is "licence-free day one with MAGPIE_FULL_RUN=0 exits 0" 0
+S="$STATE/screen.txt"
+grep_ok "licence SKIP kept (combined)" "$S" "$LIC_SKIP"
+grep_ok "licence SKIP names the licence (combined)" "$S" "$RUN_SKIP"
+grep_no "escape-hatch SKIP line not shown (combined)" "$S" \
+  "skipped via MAGPIE_FULL_RUN=0"
+grep_no "escape-hatch note not on screen (combined)" "$S" \
+  "Full run skipped (MAGPIE_FULL_RUN=0)"
+grep_ok "gate reached despite the escape hatch" "$S" \
+  "installing R packages, about 10-30 min"
+cnt_is "escape hatch does not double the gate announce" "installing R packages" "$S" 1
+grep_ok "probe ran (combined)" "$STATE/rscript.log" "library(lucode2)"
+grep_no "no solve (combined)" "$STATE/rscript.log" "runscripts=default.R"
+nofile_ok "no marker (combined)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+grep_ok "caveat kept in the log (combined)" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "SETUP COMPLETE - all checks passed, solve NOT tested (course licence absent)"
+# A library that will not load is a real failure, licence or not: the
+# pass-2 re-exec runs without the flag argument, so this also proves
+# the mode travels through the exported variable.
+new_env
+E2E_SCRIPT="$ENV/magpie.sh"
+run_e2e_flags --no-course-licence STUB_GAMS_BANNER="$DEMO_BANNER" \
+  STUB_PROBE_FAILS=99 STUB_HYDRATE_EXIT=1
+ret_is "a failing readiness gate fails a licence-free run" 1
+grep_ok "failure names the library gate" "$STATE/screen.txt" \
+  "SETUP FAILED (twice, reproducible): course R feed unreachable / R library incomplete - tell the TA"
+grep_no "no completion banner without the library" "$STATE/screen.txt" "SETUP COMPLETE"
+grep_no "no run finished post on a failed run" "$STATE/feed.log" "setup: run finished"
+# Transient feed trouble heals right here: the mode IS the CI stand-in
+# for the solve, so its repair path is pinned, not just the clean one.
+new_env
+E2E_SCRIPT="$ENV/magpie.sh"
+run_e2e_flags --no-course-licence STUB_GAMS_BANNER="$DEMO_BANNER" STUB_PROBE_FAILS=1
+ret_is "one repair heals the licence-free readiness gate" 0
+cnt_is "repaired run still announces once" "installing R packages" "$STATE/screen.txt" 1
+cnt_is "no second repair in the mode" "renv::hydrate" "$STATE/rscript.log" 1
+nofile_ok "no marker after the repaired run" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+grep_ok "log's last line still caveated (repaired)" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "SETUP COMPLETE - all checks passed, solve NOT tested (course licence absent)"
+# A machine that once solved (valid marker, MAGPIE_FULL_RUN unset=1):
+# the mode under-claims - no marker PASS line, marker untouched, the
+# verdict still says the solve is untested.
+new_env
+mkdir -p "$FAKE_HOME/setup-magpie"
+printf 'output/default_markerleft\n' > "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+# A machine that REALLY solved once: the marker's run folder holds all
+# four artifacts inside a valid magpie clone, so every marker
+# short-circuit in the script actually fires - the mode must still
+# under-claim everywhere.
+git clone -q "file://$STATE/origin.git" "$FAKE_HOME/magpie"
+mkdir -p "$FAKE_HOME/magpie/output/default_markerleft"
+touch "$FAKE_HOME/magpie/output/default_markerleft/fulldata.gdx" \
+  "$FAKE_HOME/magpie/output/default_markerleft/full.lst" \
+  "$FAKE_HOME/magpie/output/default_markerleft/report.rds" \
+  "$FAKE_HOME/magpie/output/default_markerleft/report.mif"
+E2E_SCRIPT="$ENV/magpie.sh"
+run_e2e_flags --no-course-licence STUB_GAMS_BANNER="$DEMO_BANNER"
+ret_is "verified-marker + licence-free stays honest" 0
+S="$STATE/screen.txt"
+grep_ok "licence SKIP beats the marker (screen)" "$S" "$RUN_SKIP"
+grep_no "no marker PASS line in the mode" "$S" "PASS full run"
+grep_ok "gate still runs with a marker present" "$S" \
+  "installing R packages, about 10-30 min"
+cnt_is "marker left the announce single" "installing R packages" "$S" 1
+grep_ok "marker content untouched" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok" \
+  "^output/default_markerleft$"
+cnt_is "marker file holds exactly that one line" \
+  "^output/default_markerleft$" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok" 1
+grep_ok "caveat stands with a marker present" "$S" "solve NOT tested"
+grep_no "no unqualified log claim with a marker present" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "SETUP COMPLETE - all checks passed, full run"
+if tail -n 1 "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  | grep -q "SETUP COMPLETE - all checks passed, solve NOT tested (course licence absent)"; then
+  ok "log's last line caveated with a marker present"
+else
+  no "log's last line caveated with a marker present \
+[got: $(tail -n 1 "$FAKE_HOME/setup-magpie/setup-log.txt")]"
+fi
+# The step on its own: what the checks recorded decides, not the flag.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_SOLVE_UNTESTED=1 magpie_step_full_run' run_fn
+ret_is "licence-free step skips the solve, keeps the gate" 0
+grep_ok "gate announce" "$STATE/screen.txt" "installing R packages, about 10-30 min"
+grep_ok "probe ran (unit)" "$STATE/rscript.log" "library(lucode2)"
+grep_no "no solve (unit)" "$STATE/rscript.log" "runscripts=default.R"
+nofile_ok "no marker (unit)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+# The gate child's PATH is the COMPOSED run PATH: resolved gams folder
+# first (the symlink beside it must not do), then the tex bin, then the
+# login PATH - the mode branch must not hand the gate a raw $PATH.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie" \
+  "$ENV/realgams" "$FAKE_HOME/.TinyTeX/bin/x86_64-linux"
+cp "$STATE/binlib/gams" "$ENV/realgams/gams"
+rm -f "$FAKE_BIN/gams"
+ln -sf "$ENV/realgams/gams" "$FAKE_BIN/gams"
+mv "$FAKE_BIN/tex" "$FAKE_HOME/.TinyTeX/bin/x86_64-linux/tex"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_SOLVE_UNTESTED=1 magpie_step_full_run' run_fn
+ret_is "licence-free step composes the gate PATH" 0
+grep_ok "gate child PATH: gams folder, tex bin, login PATH in order" \
+  "$STATE/nono.log" \
+  "PATH=$ENV/realgams:$FAKE_HOME/.TinyTeX/bin/x86_64-linux:$FAKE_BIN:$MINBIN"
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP=sandbox\ gate
+MAGPIE_SOLVE_UNTESTED=1 magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=99 STUB_HYDRATE_EXIT=1
+ret_is "failing gate fails the licence-free step" 1
+grep_ok "step failure named" "$STATE/screen.txt" \
+  "SETUP FAILED (pass 2, after: sandbox gate): course R feed unreachable / R library incomplete - tell the TA"
 
 # ============================================================
 sec "legacy sweep: old ~/magpie state moves, junk goes"
