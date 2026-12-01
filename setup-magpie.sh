@@ -2511,6 +2511,19 @@ magpie_latest_full_run() {
   return 0
 }
 
+# macOS only: keep the machine awake through sandboxed children. A
+# function wrapper, never a word-split "$pre" string: word splitting
+# depends on IFS, and mac-bench r1 proved IFS can hold no space at gate
+# time on a real machine - "caffeinate -is" then ran as ONE command
+# word (127) and the gate died. "$@" passes the child command whole.
+magpie_caff() {
+  if [ "$MAGPIE_OS" = "darwin" ]; then
+    caffeinate -is "$@"
+  else
+    "$@"
+  fi
+}
+
 # Run one sandboxed course child: $1 = its PATH, $2 = the bash -c
 # payload, run from ~/magpie inside the course profile. The full run
 # and the library probe/repair share this exact invocation and env.
@@ -2520,15 +2533,7 @@ magpie_latest_full_run() {
 # hit nono's cwd prompt instead of the child's.
 magpie_sandboxed_run() {
   MAGPIE_FULL_RUN_ANSWERS=$(printf 'y\ny')
-  # macOS only: caffeinate keeps the machine awake through the hour.
-  local pre=""
-  if [ "$MAGPIE_OS" = "darwin" ]; then
-    pre="caffeinate -is"
-  fi
-  # $pre unquoted ON PURPOSE: empty expands to nothing, "caffeinate -is"
-  # expands to the two words - one command line instead of two copies.
-  # shellcheck disable=SC2086
-  printf '%s\n' "$MAGPIE_FULL_RUN_ANSWERS" | ( cd "$HOME/magpie" && $pre nono run --profile magpie-profile --allow-cwd -- \
+  printf '%s\n' "$MAGPIE_FULL_RUN_ANSWERS" | ( cd "$HOME/magpie" && magpie_caff nono run --profile magpie-profile --allow-cwd -- \
     env "MADRAT_MAINFOLDER=$MADRAT_MAINFOLDER" "RENV_PATHS_CACHE=$RENV_PATHS_CACHE" \
     "PATH=$1" \
     bash -c "$2" )

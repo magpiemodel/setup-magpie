@@ -3588,6 +3588,23 @@ grep_ok "caffeinate wraps the call" "$STATE/caffeinate.log" "caffeinate -is nono
 file_ok "marker written (darwin)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
 cnt_is "prompt answers survive caffeinate" "^y$" "$STATE/fullrun_stdin" 2
 
+# mac-bench r1 (macos-26, run 1): the library gate died instantly at
+# "$pre nono run ..." with "caffeinate -is: command not found" - at gate
+# time the parent's IFS held no space, so the prefix stayed ONE word.
+# Whatever corrupts IFS on that machine, the gate must never depend on
+# word splitting. Simulate the state: newline-only IFS, darwin gate.
+new_env
+make_tools
+put_nono
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1
+IFS="
+"
+magpie_r_library_ready "$PATH"' \
+  run_fn
+ret_is "gate survives newline-only IFS" 0
+grep_ok "caffeinate still wraps the probe" "$STATE/caffeinate.log" "caffeinate -is nono run --profile magpie-profile"
+grep_ok "probe still reaches the sandbox" "$STATE/nono.log" "library(lucode2)"
+
 # ============================================================
 sec "full run check line"
 # ============================================================

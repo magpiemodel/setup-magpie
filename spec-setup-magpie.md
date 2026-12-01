@@ -722,7 +722,12 @@ wrapped in `caffeinate -is`; one sanctioned fresh-R retry below):
 That run PATH (resolved gams dir + tex bin + login PATH, in that order)
 comes from ONE helper, `magpie_run_path`, used here and by the licence-
 free gate call, so the run and the gate can never disagree about where
-gams and tex live.
+gams and tex live. The macOS `caffeinate -is` wrap is applied by the
+helper FUNCTION `magpie_caff` (`caffeinate -is "$@"` there, plain
+`"$@"` elsewhere) - never by a word-split string prefix. Splitting
+depends on IFS, and a real host can hold none at gate time: mac-bench
+r1 ran the split prefix as ONE command word ("caffeinate -is: command
+not found", 127) and the gate died instantly.
 
 Feed "setup: full run start" before, heads-up "about an hour, keep the
 laptop plugged in and awake" (a first run restarts R once - see below) -
@@ -1280,7 +1285,8 @@ restart R` signature exit earns exactly one fresh-R retry (second
 session lands the marker; two such exits = capped, verdict), swallowed run error
 caught by missing artifacts, old folder not accepted as new, newest of
 two complete folders wins into the marker, escape hatch, caffeinate
-wrap on darwin and NO wrapper on linux; readiness gate before the run (hydrate announce
+wrap on darwin and NO wrapper on linux (also with a newline-only host
+IFS - gate must never lean on word splitting, mac-bench r1); readiness gate before the run (hydrate announce
 precedes the probe, probe precedes the run sandbox call and the hour
 announce, all order-pinned: probe first in nono.log + rscript.log,
 announce first on screen), failed probe + successful rmarkdown-first
