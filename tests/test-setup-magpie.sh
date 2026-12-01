@@ -2666,13 +2666,13 @@ FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_pu
 ret_is "drift force re-pulls" 0
 grep_ok "force pull at pin" "$STATE/nono.log" "pull force=1 ref=nolabs-ai/opencode@9.9.9"
 
-# mac-bench r1.b probe: after the profile step ran on the real machine,
-# IFS held the single byte 0a. The builder and its add_read_dir helper
-# share the GLOBAL oldIFS: every add_read_dir call from inside the
-# builder's own newline-IFS loops overwrites the saved default, so the
-# builder's final restore puts '\n' back - for the whole rest of the run
-# (run 1's gate died downstream on the unsplit caffeinate prefix).
-# After the step, IFS must be the untouched default, byte for byte.
+# mac-bench r1.b: after the profile step ran on the real machine, IFS
+# held the single byte 0a. The builder and the add_read_dir helper then
+# shared one GLOBAL oldIFS: every nested call overwrote the saved
+# default, and the builder's final restore put '\n' back for the whole
+# rest of the run (run 1's gate died downstream on the unsplit
+# caffeinate prefix). The helper now keeps its own save. After the
+# step, IFS must be the untouched default, byte for byte.
 new_env
 make_installed
 make_tools
@@ -3624,6 +3624,21 @@ magpie_r_library_ready "$PATH"' \
 ret_is "gate survives newline-only IFS" 0
 grep_ok "caffeinate still wraps the probe" "$STATE/caffeinate.log" "caffeinate -is nono run --profile magpie-profile"
 grep_ok "probe still reaches the sandbox" "$STATE/nono.log" "library(lucode2)"
+# The check-only sandbox gate expands its "$licmode" env word unquoted,
+# the same pattern as the old caffeinate prefix. The value holds no
+# space, so it must survive every IFS: pin the call shape under a
+# newline-only IFS too (mac-bench r1's failure class).
+new_env
+make_tools
+put_nono
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1
+MAGPIE_SELF=/bin/true MAGPIE_NO_COURSE_LICENCE=1
+IFS="
+"
+magpie_sandbox_gate' run_fn
+ret_is "sandbox gate survives newline-only IFS" 0
+grep_ok "licmode reaches the child as one env word" "$STATE/nono.log" \
+  "MAGPIE_CHECK_ONLY=1 MAGPIE_NO_COURSE_LICENCE=1 PATH="
 
 # ============================================================
 sec "full run check line"

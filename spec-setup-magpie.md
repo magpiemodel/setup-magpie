@@ -539,15 +539,15 @@ gate died with `cannot find system Renviron` -> `FAIL R`. So whenever
 `.libPaths()` entry (queried unsandboxed while building the profile,
 skipped silently without R; existence-gated like all optional
 folders; entries under an already-listed folder dedupe, e.g. the base
-library under `R.home()`). Entries under an already-listed folder are
-added by a helper that keeps its OWN IFS save/restore pair - never the
-builder's - and the step must end with IFS byte-identical to the
-default it started from: mac-bench r1 had the nested helper clobber the
-shared save, the builder restored a newline-only IFS for the rest of
-the run, and that silently killed the gate's caffeinate prefix. The R home's `etc/` entries (`Renviron`,
-`ldpaths`, `repositories`) are SYMLINKED files into `/etc/R` on
-Debian/Ubuntu, and a grant does not follow links out of its tree - so
-the profile also lists the physical folder behind
+library under `R.home()`). Candidates are added by a helper that keeps
+its OWN IFS save/restore pair - never the builder's - and the step
+must end with IFS byte-identical to the default it started from:
+mac-bench r1 had the nested helper clobber the shared save, the
+builder restored a newline-only IFS for the rest of the run, and that
+silently killed the gate's caffeinate prefix. The R home's `etc/`
+entries (`Renviron`, `ldpaths`, `repositories`) are SYMLINKED files
+into `/etc/R` on Debian/Ubuntu, and a grant does not follow links out
+of its tree - so the profile also lists the physical folder behind
 `$R_HOME/etc/Renviron`, resolved with R itself
 (`dirname(normalizePath(...))`, unsandboxed at build time; without
 `Renviron`'s `EDITOR` R dies inside the sandbox at `utils` `.onLoad`,
@@ -1202,7 +1202,8 @@ no-temp-folder FAIL all still FAIL with the flag; the course-licence
 banner PASSes identically with the flag - a real licence leaves nothing
 for it to say; `--check-only` + flag reaches the child in both orders,
 the exported mode alone reaches it too; the gate child's `env` list
-carries the mode, a student's list stays unchanged; the run-PATH helper
+carries the mode (as ONE env word even under a newline-only host IFS -
+mac-bench r1), a student's list stays unchanged; the run-PATH helper
 composes the resolved gams folder, the tex bin and the login PATH in
 exactly that order; licence-free E2E day
 one exits 0 with both SKIP lines, no start.R call, no hour announce, no
@@ -1293,10 +1294,11 @@ session lands the marker; two such exits = capped, verdict), swallowed run error
 caught by missing artifacts, old folder not accepted as new, newest of
 two complete folders wins into the marker, escape hatch, caffeinate
 wrap on darwin and NO wrapper on linux (also with a newline-only host
-IFS - gate must never lean on word splitting, mac-bench r1); readiness gate before the run (hydrate announce
-precedes the probe, probe precedes the run sandbox call and the hour
-announce, all order-pinned: probe first in nono.log + rscript.log,
-announce first on screen), failed probe + successful rmarkdown-first
+IFS - gate must never lean on word splitting, mac-bench r1); readiness
+gate before the run (hydrate announce precedes the probe, probe
+precedes the run sandbox call and the hour announce, all order-pinned:
+probe first in nono.log + rscript.log, announce first on screen),
+failed probe + successful rmarkdown-first
 repair (both hydrate calls, rmarkdown first, pinned on the repair
 command) re-probes and proceeds, failed repair = the standard pass-2
 retry (re-exec, pass-1 step recorded, `retry pass 2 after: <gate>` fed)
