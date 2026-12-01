@@ -2666,6 +2666,26 @@ FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_pu
 ret_is "drift force re-pulls" 0
 grep_ok "force pull at pin" "$STATE/nono.log" "pull force=1 ref=nolabs-ai/opencode@9.9.9"
 
+# mac-bench r1.b probe: after the profile step ran on the real machine,
+# IFS held the single byte 0a. The builder and its add_read_dir helper
+# share the GLOBAL oldIFS: every add_read_dir call from inside the
+# builder's own newline-IFS loops overwrites the saved default, so the
+# builder's final restore puts '\n' back - for the whole rest of the run
+# (run 1's gate died downstream on the unsplit caffeinate prefix).
+# After the step, IFS must be the untouched default, byte for byte.
+new_env
+make_installed
+make_tools
+put_nono
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1
+MAGPIE_GFORTRAN_DIR="$HOME/gfortran"
+MAGPIE_GFORTRAN_DIR_NEW="$HOME/opt-gfortran"
+mkdir -p "$HOME/gfortran" "$HOME/opt-gfortran" "$HOME/.TinyTeX" \
+  "$HOME/Library/TinyTeX" "$HOME/Library/Application Support/GAMS"
+magpie_register_caches; magpie_step_magpie_profile
+[ "${IFS}x" = "$(printf " \t\nx")" ]' run_fn
+ret_is "profile step leaves the default IFS" 0
+
 # ============================================================
 sec "9P relocation: Windows-drive copies move, native ones stay"
 # ============================================================

@@ -539,7 +539,12 @@ gate died with `cannot find system Renviron` -> `FAIL R`. So whenever
 `.libPaths()` entry (queried unsandboxed while building the profile,
 skipped silently without R; existence-gated like all optional
 folders; entries under an already-listed folder dedupe, e.g. the base
-library under `R.home()`). The R home's `etc/` entries (`Renviron`,
+library under `R.home()`). Entries under an already-listed folder are
+added by a helper that keeps its OWN IFS save/restore pair - never the
+builder's - and the step must end with IFS byte-identical to the
+default it started from: mac-bench r1 had the nested helper clobber the
+shared save, the builder restored a newline-only IFS for the rest of
+the run, and that silently killed the gate's caffeinate prefix. The R home's `etc/` entries (`Renviron`,
 `ldpaths`, `repositories`) are SYMLINKED files into `/etc/R` on
 Debian/Ubuntu, and a grant does not follow links out of its tree - so
 the profile also lists the physical folder behind
@@ -1238,7 +1243,9 @@ grant derived from `MAGPIE_GAMS_FRAMEWORK_DIR` (an override must not keep
 the default `/Library` root), a symlinked PATH-gams granted and
 run-pathed at its REAL folder on macOS too (relative and absolute link),
 a GAMS sysdir under `$HOME` granted while `$HOME` itself never is, the
-licence dir listed once even when it IS the sysdir);
+licence dir listed once even when it IS the sysdir, the step leaving
+IFS byte-identical to the default - the nested read-dir helper keeps
+its own save, never the builder's (mac-bench r1));
 9P relocation (Windows-drive copies relocate `MAGPIE_SELF` to the
 native copy and the original stays untouched, the copy lands 600 under
 a 022 umask with its folder 700, native reruns do not recopy, a missing

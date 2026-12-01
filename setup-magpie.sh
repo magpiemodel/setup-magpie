@@ -1949,16 +1949,19 @@ magpie_add_read_dir() {
     return 0
   fi
   # shellcheck disable=SC2154  # MAGPIE_READ_DIRS is built by the caller.
-  oldIFS=$IFS
+  # Own save name, never the shared oldIFS: this helper runs inside the
+  # builder's newline-IFS loops, and overwriting the outer save made the
+  # builder restore '\n' for the whole run (mac-bench r1's gate killer).
+  add_oldIFS=$IFS
   IFS='
 '
   for e in $MAGPIE_READ_DIRS; do
     if [ "$d" = "$e" ] || [ "${d#"$e"/}" != "$d" ]; then
-      IFS=$oldIFS
+      IFS=$add_oldIFS
       return 0
     fi
   done
-  IFS=$oldIFS
+  IFS=$add_oldIFS
   MAGPIE_READ_DIRS="$MAGPIE_READ_DIRS$d
 "
 }
@@ -2153,8 +2156,6 @@ EOF
 }
 
 magpie_step_magpie_profile() {
-  # DIAG r1.b (temporary): IFS bytes as hex - find who eats the space.
-  magpie_log "DIAG IFS-hex profile-step: $(printf %s "$IFS" | od -An -tx1 | tr -d ' \n')"
   if ! magpie_retry 3 magpie_build_nono_profile; then
     magpie_step_failed "magpie-profile build"
   fi
@@ -2235,8 +2236,6 @@ magpie_clone_url_ok() {
 }
 
 magpie_clone_magpie() {
-  # DIAG r1.b (temporary).
-  magpie_log "DIAG IFS-hex clone: $(printf %s "$IFS" | od -An -tx1 | tr -d ' \n')"
   if [ -d "$HOME/magpie/.git" ]; then
     cur=$(git -C "$HOME/magpie" remote get-url origin 2>/dev/null)
     if [ -n "$cur" ] && ! magpie_clone_url_ok "$cur"; then
@@ -2295,8 +2294,6 @@ $1 $2"
 }
 
 magpie_run_checks() {
-  # DIAG r1.b (temporary).
-  magpie_log "DIAG IFS-hex checks: $(printf %s "$IFS" | od -An -tx1 | tr -d ' \n')"
   MAGPIE_CHECK_RESULTS=""
 
   gout=$(magpie_probe_gams_banner)
@@ -2622,8 +2619,6 @@ magpie_clear_install_locks() {
 # wait. Non-zero = library not ready; the caller owns the verdict.
 # Never more than one repair per gate call.
 magpie_r_library_ready() {
-  # DIAG r1.b (temporary): IFS bytes at the failing instant's door.
-  magpie_log "DIAG IFS-hex gate: $(printf %s "$IFS" | od -An -tx1 | tr -d ' \n')"
   magpie_clear_install_locks
   magpie_say_progress "R packages" "about 10-30 min, just wait"
   if magpie_probe_r_library "$1"; then
@@ -2671,8 +2666,6 @@ magpie_run_path() {
 # nothing on screen), so the signatures are greppable without
 # log-offset arithmetic.
 magpie_step_full_run() {
-  # DIAG r1.b (temporary).
-  magpie_log "DIAG IFS-hex full-run-step: $(printf %s "$IFS" | od -An -tx1 | tr -d ' \n')"
   marker="$MAGPIE_SETUP_DIR/.setup-fullrun-ok"
   if [ -n "${MAGPIE_SOLVE_UNTESTED:-}" ]; then
     # The licence, not the flag, keeps the solve away: the free demo
