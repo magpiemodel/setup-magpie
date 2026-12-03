@@ -92,7 +92,6 @@ BROKEN=$SDKS/MacOSX99.0.broken.sdk
 GOOD=$SDKS/MacOSX98.0.good.sdk
 rm -rf "$SDKS"
 mkdir -p "$BROKEN"
-ln -s "$real_sdk" "$GOOD"
 
 # Stage A: minimal fake SDK (SDKSettings.plist + garbage libSystem stubs).
 if [ -f "$real_sdk/SDKSettings.plist" ]; then
@@ -121,8 +120,36 @@ else
   echo "note: repro fails with DIFFERENT wording than the student's tapi error - the pin triggers on any default link failure, so the fix check stays meaningful"
 fi
 
-# Control: the candidate the pin should adopt really links.
+# The candidate must be one the toolchain ACCEPTS: a symlink into the
+# Xcode.app SDK was rejected by clang (exit 72, real-machine r1). Prefer
+# a real CLT SDK dir; verify the exact path the pin will probe links,
+# and fall back to a full copy.
+pick_source_sdk() {
+  # shellcheck disable=SC2010,SC2045,SC2046  # fixed name shape; sort -r = newest first.
+  for name in $(ls -1 /Library/Developer/CommandLineTools/SDKs 2>/dev/null | grep -E \
+    '^MacOSX.*\.sdk$' | sort -r); do
+    sdkd="/Library/Developer/CommandLineTools/SDKs/$name"
+    if [ ! -L "$sdkd" ]; then
+      printf '%s\n' "$sdkd"
+      return 0
+    fi
+  done
+  printf '%s\n' "$real_sdk"
+}
+source_sdk=$(pick_source_sdk)
+ln -s "$source_sdk" "$GOOD"
 link_try "$GOOD"
+if [ "$link_rc" != 0 ]; then
+  echo "note: symlinked candidate ($source_sdk) does not link as a path - using a full copy"
+  rm -f "$GOOD"
+  rsync -a "$source_sdk/" "$GOOD/" \
+    || { echo "rsync of the candidate SDK failed" >&2; exit 1; }
+  link_try "$GOOD"
+  if [ "$link_rc" != 0 ]; then
+    echo "repro invalid: no constructible candidate SDK links on this machine" >&2
+    exit 2
+  fi
+fi
 ck 0 "$link_rc" "the older candidate SDK links (control)"
 
 # Stage the feed-disabled copy (mac-bench pattern); only ever sourced.
