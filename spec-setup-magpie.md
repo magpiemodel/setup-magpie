@@ -1413,6 +1413,17 @@ WSL, read/write-list completeness of `magpie-profile` (expect one denial
 round per platform), stdin forwarding of `nono run` to the sandboxed
 child (the full-run prompt answers rely on it).
 
+Real-machine CI (maintainer tooling, dispatch-only, no licence channel,
+feed-disabled copies only): `mac-bench.yml` runs the real setup on an
+Apple-silicon runner; `mac-sdk-repro.yml` reproduces the I16 broken-SDK
+link failure with the real Apple linker and verifies the SDK pin (6.9):
+a poisoned copy of the runner's SDK (garbage libSystem stubs) must break
+default linking - hard validity gate, wording fidelity reported only -
+then the sourced script's probe must adopt the older working SDK,
+linking must work again, and the healthy and no-rescue paths must stay
+quiet/loud as specified (`/bin/bash tests/ci-mac-sdk-repro.sh`, run the
+offline suite on stock bash 3.2 via the dispatch input).
+
 ## 12. Teacher to-do before the session
 
 1. Paste `gamslice.txt` between the COURSE_GAMSLICE markers - in this
