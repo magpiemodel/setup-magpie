@@ -26,8 +26,6 @@ deletes the leftover junk names, best-effort.
 bash tests/test-setup-magpie.sh
 bash tests/test-magpie-opencode.sh
 bash -n setup-magpie.sh             # syntax check of either script
-/bin/bash tests/ci-mac-sdk-repro.sh # on a real Mac: I16 broken-SDK repro + SDK-pin
-                                    # verify (CI: mac-sdk-repro.yml; not part of the suites)
 ```
 
 Both suites are fully offline: fake HOME, stub binaries behind a minbin

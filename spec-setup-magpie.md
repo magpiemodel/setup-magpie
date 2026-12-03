@@ -1413,16 +1413,13 @@ WSL, read/write-list completeness of `magpie-profile` (expect one denial
 round per platform), stdin forwarding of `nono run` to the sandboxed
 child (the full-run prompt answers rely on it).
 
-Real-machine CI (maintainer tooling, dispatch-only, no licence channel,
-feed-disabled copies only): `mac-bench.yml` runs the real setup on an
-Apple-silicon runner; `mac-sdk-repro.yml` reproduces the I16 broken-SDK
-link failure with the real Apple linker and verifies the SDK pin (6.9):
-a poisoned copy of the runner's SDK (garbage libSystem stubs) must break
-default linking - hard validity gate, wording fidelity reported only -
-then the sourced script's probe must adopt the older working SDK,
-linking must work again, and the healthy and no-rescue paths must stay
-quiet/loud as specified (`/bin/bash tests/ci-mac-sdk-repro.sh`, run the
-offline suite on stock bash 3.2 via the dispatch input).
+Real-machine verification of the I16 SDK pin (6.9): dispatched through
+`mac-bench.yml`'s pre-input on an Apple-silicon runner (one-shot tool,
+retained outside the repo): the poisoned-SDK copy must break default
+linking (hard validity gate), the sourced script's probe must then adopt
+the older working SDK and linking must work again, healthy machines stay
+untouched and a machine with nothing linkable continues unpinned - 15
+checks green, run 47120135563 (2026-12-03).
 
 ## 12. Teacher to-do before the session
 
