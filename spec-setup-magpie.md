@@ -254,7 +254,8 @@ tgz, AVX2/musl checks) -> nono install (pinned GitHub tarball to
 `~/.nono/bin`) -> PATH fixes -> opencode config -> HU key rc line ->
 cache folders + rc lines -> OS tool steps -> TinyTeX + tex PATH -> GAMS
 install + PATH -> licence -> stop keep-alive + `sudo -k` -> nono pack
-pull/pin -> `magpie-profile` build -> magpie clone -> checks -> (green:
+pull/pin -> `magpie-profile` build -> magpie clone -> SDK pin (macOS
+only, 6.9) -> checks -> (green:
 sandbox gate, full default run
 (6.10), the SETUP COMPLETE verdict, feed "run finished", exit 0). Every slow step that
 RUNS gets one `[HH:MM:SS] - installing ...` heads-up; installs print
@@ -599,13 +600,15 @@ keep-alive is stopped, the gate reruns the checks inside the sandbox:
 
 ```
 nono run --profile magpie-profile --allow-cwd -- env MAGPIE_CHECK_ONLY=1 \
-  [MAGPIE_NO_COURSE_LICENCE=1] PATH=<texbin>:$PATH MADRAT_MAINFOLDER=... \
+  [MAGPIE_NO_COURSE_LICENCE=1] [SDKROOT=<pinned SDK>] PATH=<texbin>:$PATH \
+  MADRAT_MAINFOLDER=... \
   RENV_PATHS_CACHE=... bash <thisfile> --check-only
 ```
 
-The bracketed word appears only in licence-free mode (2): the child's
-declaration is spelled into the call the way PATH and the cache folders
-are, so a demo licence can never FAIL the gate on a declared
+The bracketed words appear only when active: licence-free mode (2)
+spells its declaration and the SDK pin (6.9) spells `SDKROOT` the way
+PATH and the cache folders are, so the child's state is visible in the
+call - a demo licence can never FAIL the gate on a declared
 licence-free machine, while a student's gate call stays byte-identical.
 `--allow-cwd` silences nono's interactive "Share cwd read+write?" prompt
 (the gate's cwd is `~/magpie`; without the flag students would have to
@@ -693,6 +696,58 @@ no note, no failure - a clone that still resolves HEAD is kept, a
 broken one goes to the clone body, which adds the configured remote.
 Any other origin: foreign-origin failure.
 
+### 6.9 macOS SDK pin (I16)
+
+Beaver430 (macOS 26.6.2, Apple Silicon): several Command Line Tools
+SDKs installed, `xcrun --show-sdk-path` resolving to the newest
+(`MacOSX27.0.sdk`), and linking against it died with `ld: tapi error:
+malformed file ... unknown architecture arm64e.x1-macos` on the SDK's
+`.tbd` files. The full run then died in renv with `failed to install
+"S7", "bslib", ...` (the list is whatever was compiling at that
+moment): binary-supplying packages never hit this - it bites exactly
+when source compilation happens. Fixed script-side; the student must
+not export `SDKROOT` by hand. An export made anyway needs no special
+case: the default probe runs with it (a healthy value passes the
+probe and survives untouched), and only an adoption overwrites it.
+
+`magpie_mac_pin_sdk`, macOS only, ONE call site in the setup path:
+right after the clone, before the checks - the checks' R library probe
+is the first process that could trigger a compile and every sandboxed
+child comes later; the check-only child never reaches the function at
+all (it must not compile or write). Behavior:
+
+- Probe: compile+link `int main(void){return 0;}` with the default
+  `cc` (sources under the work dir, folder removed afterwards). Links:
+  log one line, change nothing - the common case, healthy machines pay
+  only the probe.
+- Link fails: log the failure with a trimmed tail (5 lines) of the
+  probe output - so future FAIL uploads and `setup-log.txt` explain
+  the run - then walk `$MAGPIE_MAC_SDKS_DIR` (`/Library/Developer/
+  CommandLineTools/SDKs`, harness-overridable like the toolchain dirs)
+  for `MacOSX*.sdk` newest-first (lexical `sort -r`), probing each
+  with `SDKROOT=<sdk>`. First SDK that links is adopted: `SDKROOT`
+  exported, `MAGPIE_SDK_PIN` set to the chosen path, the adoption
+  logged, and one short `magpie_say` line ("a damaged macOS SDK was
+  bypassed - tell the TA"). It is said, not just logged: a student who
+  later runs `start.R` by hand hits the damaged SDK again (the pin
+  lives in this script's process tree only), and a silent bypass would
+  read as flaky.
+- No SDK links: log loudly (the same probe tail sits right above in
+  the log) and continue unpinned - never `magpie_fail` here; the run
+  itself still fails, but the log now says why.
+- A second call is a no-op (`MAGPIE_SDK_PIN_DONE`); non-darwin returns
+  before the probe touches anything.
+
+Auto-detect + pin, not a hardcoded `SDKROOT`: which SDK is damaged -
+and which are installed at all - differs per machine, and pinning a
+fixed version would break every healthy machine instead of fixing one
+broken one. No profile grant changes: the whole CLT tree is already
+granted via `MAGPIE_TOOLCHAIN_DIRS_DARWIN` (6.7), so an SDK swap stays
+inside granted paths and `MAGPIE_PROFILE_SCHEMA` does NOT change. The
+pin reaches the sandboxed children the way `licmode` does: both
+`nono run` call sites spell `SDKROOT=<pin>` into their explicit env
+list whenever `MAGPIE_SDK_PIN` is set (6.7, 6.10).
+
 ### 6.10 full default run (sandboxed)
 
 Runs after the gate, before the verdict. `MAGPIE_SOLVE_UNTESTED` (set by
@@ -719,7 +774,7 @@ wrapped in `caffeinate -is`; one sanctioned fresh-R retry below):
 ```
 (cd ~/magpie && nono run --profile magpie-profile --allow-cwd -- \
   env MADRAT_MAINFOLDER=... RENV_PATHS_CACHE=... \
-      PATH=<gamsdir>:<texbin>:$PATH \
+      PATH=<gamsdir>:<texbin>:$PATH [SDKROOT=<pinned SDK>] \
   bash -c 'cd "$HOME/magpie" && \
            Rscript start.R runscripts=default.R submit=direct')
 ```
@@ -727,7 +782,10 @@ wrapped in `caffeinate -is`; one sanctioned fresh-R retry below):
 That run PATH (resolved gams dir + tex bin + login PATH, in that order)
 comes from ONE helper, `magpie_run_path`, used here and by the licence-
 free gate call, so the run and the gate can never disagree about where
-gams and tex live. The macOS `caffeinate -is` wrap is applied by the
+gams and tex live. The bracketed `SDKROOT` word appears only when the
+SDK pin (6.9) adopted an SDK - both `nono run` call sites spell it the
+same way, from the same `MAGPIE_SDK_PIN` (children get an explicit
+env list, so the parent's export alone would not reach them). The macOS `caffeinate -is` wrap is applied by the
 helper FUNCTION `magpie_caff` (`caffeinate -is "$@"` there, plain
 `"$@"` elsewhere) - never by a word-split string prefix. Splitting
 depends on IFS, and a real host can hold none at gate time: mac-bench

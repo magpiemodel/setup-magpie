@@ -132,6 +132,10 @@ MAGPIE_GAMS_FRAMEWORK_DIR="${MAGPIE_GAMS_FRAMEWORK_DIR:-/Library/Frameworks/GAMS
 MAGPIE_TOOLCHAIN_DIRS="${MAGPIE_TOOLCHAIN_DIRS-/usr/libexec/gcc /usr/lib/gcc /usr/include}"
 MAGPIE_TOOLCHAIN_DIRS_DARWIN="${MAGPIE_TOOLCHAIN_DIRS_DARWIN-/Library/Developer/CommandLineTools}"
 
+# macOS CLT SDK folder: candidate SDKs for the SDK pin probe (6.9);
+# variable so the harness can point it at fake SDK trees.
+MAGPIE_MAC_SDKS_DIR="${MAGPIE_MAC_SDKS_DIR-/Library/Developer/CommandLineTools/SDKs}"
+
 # dpkg's package status DB: readable so start.R's requirements check
 # (dpkg-query) sees the installed system libraries instead of
 # reporting them missing. Harness-overridable like the toolchain.
@@ -2285,6 +2289,57 @@ magpie_renv_lib_ok() {
   ) >/dev/null 2>&1
 }
 
+# ---------------- macOS SDK pin (6.9) ----------------
+
+# A damaged Command Line Tools SDK kills every source compile in the
+# linker ("tapi error: malformed file ... unknown architecture" in its
+# .tbd files) - observed on Beaver430's macOS 26.6.2, where xcrun
+# resolves to a broken MacOSX27.0.sdk. Probe-link a trivial C program
+# with the default toolchain; only on failure hunt the installed SDKs,
+# newest first, and adopt the first one that links. Auto-detect, never a
+# hardcoded SDKROOT: the broken SDK differs per machine and healthy
+# machines pay one probe. Sandboxed children never run this (they must
+# not compile); they get SDKROOT spelled into their env list by the two
+# nono call sites. Second call is a no-op.
+magpie_mac_pin_sdk() {
+  if [ "$MAGPIE_OS" != "darwin" ]; then
+    return 0
+  fi
+  if [ -n "${MAGPIE_SDK_PIN_DONE:-}" ]; then
+    return 0
+  fi
+  MAGPIE_SDK_PIN_DONE=1
+  probedir="$MAGPIE_SETUP_DIR/.sdk-probe"
+  rm -rf "$probedir"
+  mkdir -p "$probedir"
+  printf 'int main(void){return 0;}\n' > "$probedir/pin.c"
+  if out=$(cc -o "$probedir/pin" "$probedir/pin.c" 2>&1); then
+    rm -rf "$probedir"
+    magpie_log "macOS SDK probe: default toolchain links - no SDK pin needed"
+    return 0
+  fi
+  # Keep the failure visible for the FAIL upload's log tail (trimmed).
+  failtail=$(printf '%s\n' "$out" | tail -n 5 | tr '\n' ' ')
+  magpie_log "macOS SDK probe: default toolchain cannot link: $failtail"
+  # shellcheck disable=SC2010,SC2045,SC2046  # fixed name shape; sort -r = newest first.
+  for name in $(ls -1 "$MAGPIE_MAC_SDKS_DIR" 2>/dev/null | grep -E \
+    '^MacOSX.*\.sdk$' | sort -r); do
+    sdk="$MAGPIE_MAC_SDKS_DIR/$name"
+    if SDKROOT="$sdk" cc -o "$probedir/pin" "$probedir/pin.c" >/dev/null 2>&1; then
+      rm -rf "$probedir"
+      SDKROOT="$sdk"
+      export SDKROOT
+      MAGPIE_SDK_PIN="$sdk"
+      magpie_log "macOS SDK pin: adopted $sdk"
+      magpie_say "Note: a damaged macOS SDK was bypassed - tell the TA"
+      return 0
+    fi
+  done
+  rm -rf "$probedir"
+  magpie_log "macOS SDK pin: no installed SDK links - continuing unpinned; the run will fail the same way, the probe tail above says why"
+  return 0
+}
+
 # ---------------- checks (unsandboxed + sandbox child) ----------------
 
 # One accumulated result line: "PASS gams ..." etc.
@@ -2453,6 +2508,12 @@ magpie_sandbox_gate() {
   if [ -n "${MAGPIE_NO_COURSE_LICENCE:-}" ]; then
     licmode="MAGPIE_NO_COURSE_LICENCE=1"
   fi
+  # I16 SDK pin (6.9): same spelled-into-the-call pattern, empty unless
+  # the probe adopted an SDK.
+  sdkword=""
+  if [ -n "${MAGPIE_SDK_PIN:-}" ]; then
+    sdkword="SDKROOT=$MAGPIE_SDK_PIN"
+  fi
   magpie_say "Final check inside the course sandbox..."
   # The child's stdout+stderr are appended to the log - nothing of the
   # child (nor of nono itself) reaches the screen: the parent has
@@ -2460,9 +2521,9 @@ magpie_sandbox_gate() {
   # --allow-cwd: the course runs from ~/magpie (this subshell's cwd) -
   # without the flag nono interactively prompts "Share cwd read+write?"
   # before applying the sandbox.
-  # shellcheck disable=SC2086  # $licmode is empty or one assignment, never a list.
+  # shellcheck disable=SC2086  # $licmode/$sdkword: empty or one assignment, never a list.
   ( cd "$HOME/magpie" && nono run --profile magpie-profile --allow-cwd -- \
-    env MAGPIE_CHECK_ONLY=1 $licmode "PATH=${texbin:+$texbin:}$PATH" \
+    env MAGPIE_CHECK_ONLY=1 $licmode $sdkword "PATH=${texbin:+$texbin:}$PATH" \
     "MADRAT_MAINFOLDER=$MADRAT_MAINFOLDER" "RENV_PATHS_CACHE=$RENV_PATHS_CACHE" \
     bash "$MAGPIE_SELF" --check-only ) \
     >> "$MAGPIE_SETUP_DIR/setup-log.txt" 2>&1
@@ -2536,9 +2597,16 @@ magpie_caff() {
 # hit nono's cwd prompt instead of the child's.
 magpie_sandboxed_run() {
   MAGPIE_FULL_RUN_ANSWERS=$(printf 'y\ny')
+  # I16 SDK pin (6.9): spelled into the env list like the cache dirs
+  # (an export in the parent alone would not reach the child).
+  sdkword=""
+  if [ -n "${MAGPIE_SDK_PIN:-}" ]; then
+    sdkword="SDKROOT=$MAGPIE_SDK_PIN"
+  fi
+  # shellcheck disable=SC2086  # $sdkword is empty or one assignment, never a list.
   printf '%s\n' "$MAGPIE_FULL_RUN_ANSWERS" | ( cd "$HOME/magpie" && magpie_caff nono run --profile magpie-profile --allow-cwd -- \
     env "MADRAT_MAINFOLDER=$MADRAT_MAINFOLDER" "RENV_PATHS_CACHE=$RENV_PATHS_CACHE" \
-    "PATH=$1" \
+    "PATH=$1" $sdkword \
     bash -c "$2" )
 }
 
@@ -2821,6 +2889,10 @@ magpie_setup_path() {
   magpie_pull_nono_profile
   magpie_step_magpie_profile
   magpie_clone_magpie
+
+  # I16 SDK pin (6.9): macOS-only, before the first process that could
+  # compile (the checks' R probe here, every sandboxed child after).
+  magpie_mac_pin_sdk
 
   # Reproducible-failure model: any check FAIL ends the run with the
   # failure verdict - the old "continue after FAIL" is gone.

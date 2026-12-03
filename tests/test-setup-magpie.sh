@@ -802,8 +802,10 @@ _magpie_env_lock() {
   unset MAGPIE_GFORTRAN_DIR MAGPIE_GFORTRAN_DIR_NEW
   unset MAGPIE_GAMS_FRAMEWORK_DIR MAGPIE_TOOLCHAIN_DIRS
   unset MAGPIE_TOOLCHAIN_DIRS_DARWIN MAGPIE_DPKG_DIRS
+  unset MAGPIE_MAC_SDKS_DIR MAGPIE_SDK_PIN MAGPIE_SDK_PIN_DONE SDKROOT
   unset STUB_APT_FAIL STUB_APT_INSTALL_FAILS STUB_BAD_ARCHIVE
-  unset STUB_BAD_GAMS STUB_BAD_NONO STUB_CURL_DL_FAILS STUB_DF_AVAIL_KB
+  unset STUB_BAD_GAMS STUB_BAD_NONO STUB_CC_FAIL_ALL STUB_CC_FAIL_DEFAULT
+  unset STUB_CC_GOOD_SDK STUB_CURL_DL_FAILS STUB_DF_AVAIL_KB
   unset STUB_DPKG_HALF STUB_DPKG_MISSING STUB_FC_PATH STUB_FEED_FAIL
   unset STUB_FULLRUN_CAPTURE STUB_FULLRUN_CRASH STUB_FULLRUN_FAIL
   unset STUB_FULLRUN_LEAK_LOCK
@@ -926,6 +928,28 @@ make_tools() {
 # nono command on PATH for unit tests that call it directly
 # (E2E gets it via the install step + PATH export).
 put_nono() { cp "$STATE/binlib/nono" "$FAKE_BIN/nono"; }
+
+# cc stub for the macOS SDK probe (I16). Every call is recorded with the
+# SDKROOT it saw (an env-assignment prefix never shows in argv). Knobs:
+# STUB_CC_FAIL_ALL fails every link; STUB_CC_FAIL_DEFAULT fails all but
+# the link where SDKROOT equals STUB_CC_GOOD_SDK (healthy default = pass).
+put_cc() {
+  cat > "$FAKE_BIN/cc" <<'EOS'
+#!/bin/sh
+echo "cc SDKROOT=${SDKROOT:-} $*" >> "$STATE/cc.log"
+if [ "${STUB_CC_FAIL_ALL:-0}" = "1" ]; then
+  echo "ld: tapi error: malformed file ... unknown architecture arm64e.x1-macos" >&2
+  exit 1
+fi
+if [ "${STUB_CC_FAIL_DEFAULT:-0}" = "1" ] \
+  && [ "${SDKROOT:-}" != "${STUB_CC_GOOD_SDK:-}" ]; then
+  echo "ld: tapi error: malformed file ... unknown architecture arm64e.x1-macos" >&2
+  exit 1
+fi
+exit 0
+EOS
+  chmod 755 "$FAKE_BIN/cc"
+}
 
 # The real GAMS demo banner shape (documented wording - no capture of a
 # live demo banner exists): the demo NAMES a licensee and calls itself
@@ -3639,6 +3663,114 @@ magpie_sandbox_gate' run_fn
 ret_is "sandbox gate survives newline-only IFS" 0
 grep_ok "licmode reaches the child as one env word" "$STATE/nono.log" \
   "MAGPIE_CHECK_ONLY=1 MAGPIE_NO_COURSE_LICENCE=1 PATH="
+
+# ============================================================
+sec "macOS SDK pin (I16)"
+# ============================================================
+# Beaver430 (macOS 26.6.2, Apple Silicon): xcrun resolves to the newest
+# CLT SDK (MacOSX27.0.sdk) and linking against it dies with "tapi error:
+# malformed file ... unknown architecture" - every source compile fails.
+# The script probes the default toolchain and adopts the newest
+# installed SDK that links.
+new_env
+put_cc
+mkdir -p "$FAKE_HOME/SDKs/MacOSX27.0.sdk" "$FAKE_HOME/SDKs/MacOSX26.5.sdk"
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_HANDLE=T1; magpie_mac_pin_sdk
+[ "$MAGPIE_SDK_PIN" = "$FAKE_HOME/SDKs/MacOSX26.5.sdk" ] \
+  && [ "$SDKROOT" = "$FAKE_HOME/SDKs/MacOSX26.5.sdk" ]' \
+  run_fn STUB_CC_FAIL_DEFAULT=1 \
+    STUB_CC_GOOD_SDK="$FAKE_HOME/SDKs/MacOSX26.5.sdk" \
+    MAGPIE_MAC_SDKS_DIR="$FAKE_HOME/SDKs"
+ret_is "broken default - adopts the working older SDK" 0
+grep_ok "adoption logged with the chosen SDK" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "SDK pin: adopted $FAKE_HOME/SDKs/MacOSX26.5.sdk"
+grep_ok "failing default probe tail logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "tapi error: malformed file"
+grep_ok "one short bypass note on screen" "$STATE/screen.txt" "damaged macOS SDK"
+grep_ok "default toolchain probed first" "$STATE/cc.log" '^cc SDKROOT= -o'
+grep_ok "newest SDK probed before the older one" "$STATE/cc.log" \
+  "SDKROOT=$FAKE_HOME/SDKs/MacOSX27.0.sdk"
+cnt_is "probing stops at the first SDK that links" "cc SDKROOT=$FAKE_HOME" \
+  "$STATE/cc.log" 2
+nofile_ok "probe folder cleaned up" "$FAKE_HOME/setup-magpie/.sdk-probe"
+# Healthy machine: the probe passes, nothing changes, and a second call
+# is a no-op (one cc call across two invocations).
+new_env
+put_cc
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_HANDLE=T1; magpie_mac_pin_sdk
+magpie_mac_pin_sdk
+[ -z "${MAGPIE_SDK_PIN:-}" ] && [ -z "${SDKROOT:-}" ]' run_fn
+ret_is "default links - no pin, no SDKROOT" 0
+cnt_is "second call is a no-op (one cc call)" "^cc " "$STATE/cc.log" 1
+grep_ok "healthy probe verdict logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "default toolchain links"
+grep_no "healthy machine sees no SDK noise" "$STATE/screen.txt" "SDK"
+# A pre-existing SDKROOT export (against the spec's advice) needs no
+# special case: the probe runs with it, a healthy pass keeps it.
+new_env
+put_cc
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_HANDLE=T1; magpie_mac_pin_sdk
+[ "$SDKROOT" = "$FAKE_HOME/pre/sdk" ] && [ -z "${MAGPIE_SDK_PIN:-}" ]' \
+  run_fn SDKROOT="$FAKE_HOME/pre/sdk"
+ret_is "healthy probe keeps a pre-existing SDKROOT, pins nothing" 0
+# Linux never probes (the stub would record it).
+new_env
+put_cc
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_mac_pin_sdk
+[ -z "${MAGPIE_SDK_PIN:-}" ]' run_fn
+ret_is "linux skips the probe entirely" 0
+nofile_ok "no cc call on linux" "$STATE/cc.log"
+grep_no "no SDK log line on linux" "$FAKE_HOME/setup-magpie/setup-log.txt" "SDK"
+# Nothing links anywhere: loud log, no pin, NO abort - the run itself
+# will still fail, but now the probe output in the log says why.
+new_env
+put_cc
+mkdir -p "$FAKE_HOME/SDKs/MacOSX27.0.sdk" "$FAKE_HOME/SDKs/MacOSX26.5.sdk"
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_HANDLE=T1; magpie_mac_pin_sdk
+[ -z "${MAGPIE_SDK_PIN:-}" ] && [ -z "${SDKROOT:-}" ]' \
+  run_fn STUB_CC_FAIL_ALL=1 MAGPIE_MAC_SDKS_DIR="$FAKE_HOME/SDKs"
+ret_is "no SDK links - continues unpinned" 0
+grep_ok "no-pin verdict logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "no installed SDK links"
+grep_ok "default probe tail logged too" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "tapi error: malformed file"
+cnt_is "default plus both SDKs probed" "^cc " "$STATE/cc.log" 3
+# The sandboxed children get the pin spelled into their env list
+# (explicit env - a parent export alone would not reach them).
+new_env
+put_nono
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_SELF=/bin/true; magpie_sandbox_gate' \
+  run_fn MAGPIE_SDK_PIN="$FAKE_HOME/SDKs/MacOSX26.5.sdk"
+ret_is "gate with a pin runs" 0
+grep_ok "gate child env carries SDKROOT" "$STATE/nono.log" \
+  "SDKROOT=$FAKE_HOME/SDKs/MacOSX26.5.sdk PATH="
+new_env
+put_nono
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_SELF=/bin/true; magpie_sandbox_gate' run_fn
+ret_is "gate without a pin runs" 0
+grep_no "no SDKROOT word without a pin" "$STATE/nono.log" "SDKROOT="
+new_env
+put_nono
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1
+magpie_sandboxed_run "$PATH" "true"' \
+  run_fn MAGPIE_SDK_PIN="$FAKE_HOME/SDKs/MacOSX26.5.sdk"
+ret_is "sandboxed run with a pin runs" 0
+grep_ok "full-run child env carries SDKROOT" "$STATE/nono.log" \
+  "SDKROOT=$FAKE_HOME/SDKs/MacOSX26.5.sdk"
+# Same env word must survive the newline-only IFS class (licmode
+# precedent, mac-bench r1).
+new_env
+put_nono
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_SELF=/bin/true
+IFS="
+"
+magpie_sandbox_gate' run_fn MAGPIE_SDK_PIN="$FAKE_HOME/SDKs/MacOSX26.5.sdk"
+ret_is "gate SDKROOT word survives newline-only IFS" 0
+grep_ok "SDKROOT stays one env word" "$STATE/nono.log" \
+  "MAGPIE_CHECK_ONLY=1 SDKROOT=$FAKE_HOME/SDKs/MacOSX26.5.sdk PATH="
 
 # ============================================================
 sec "full run check line"
