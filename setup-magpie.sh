@@ -1,4 +1,40 @@
 #!/usr/bin/env bash
+
+# ============================================================
+# TEACHER SECTION - edit only here before distributing
+# ============================================================
+
+# Live status feed: a PIK Nextcloud folder, shared "upload only" and
+# reached over WebDAV. Every post lands there as one small text file.
+# Committed EMPTY: without the share credentials the endpoint answers
+# nothing anyway, so the public build ships with the feed off and all
+# diagnostics stay in the local log. To switch the feed on before
+# distributing, paste the full share URL with the credentials right
+# after "https://" - curl reads them from the URL, so students do
+# nothing. Full example, replace the two placeholders, keep the rest
+# as it is:
+# https://SHARE-TOKEN:SHARE-PASSWORD@cloud.pik-potsdam.de/public.php/webdav
+# NEVER COMMIT the filled-in file - this repository is public.
+STATUS_URL=""
+
+# Paste the course gamslice.txt between the two COURSE_GAMSLICE lines.
+magpie_licence_text() {
+  cat <<'COURSE_GAMSLICE'
+__PASTE_CONTENTS_OF_gamslice.txt_HERE__
+COURSE_GAMSLICE
+}
+
+# Substring that must show up in the GAMS banner for the course
+# licence to be believed. Whenever this is set, the checks demand it:
+# with an embedded licence it outranks demo wording, without one the
+# banner needs it (plus no demo/expired wording) to PASS as course -
+# so a demo or foreign licence can never look like a PASS.
+MAGPIE_COURSE_LICENSEE="Potsdam-Institut"
+
+# ============================================================
+# END TEACHER SECTION
+# ============================================================
+
 # Unified MAgPIE course setup for macOS (arm64 + x86_64) and WSL Ubuntu.
 # One file, run with: bash setup-magpie.sh. Safe to rerun.
 # Installs: git/curl (or Xcode CLT), opencode, nono, HU config, course tools
@@ -56,39 +92,6 @@ PANDOC_SHA256_DARWIN_X64="145a39969291a8af79fe81037be3eb6e56511f0056b4dfd5625713
 
 # ============================================================
 # END PINNED BLOCK
-# ============================================================
-
-# ============================================================
-# TEACHER SECTION - edit only here before distributing
-# ============================================================
-
-# Live status feed: a PIK Nextcloud folder, shared "upload only" and
-# reached over WebDAV. Every post lands there as one small text file.
-# Before distributing, insert the share credentials right after
-# "https://" - curl reads them from the URL, so students do nothing.
-# Full example, replace the two placeholders, keep the rest as it is:
-# https://SHARE-TOKEN:SHARE-PASSWORD@cloud.pik-potsdam.de/public.php/webdav
-# NEVER COMMIT the filled-in file - this repository is public. The
-# committed value below holds no credentials. Set to "" to disable all
-# uploading.
-STATUS_URL="https://cloud.pik-potsdam.de/public.php/webdav"
-
-# Paste the course gamslice.txt between the two COURSE_GAMSLICE lines.
-magpie_licence_text() {
-  cat <<'COURSE_GAMSLICE'
-__PASTE_CONTENTS_OF_gamslice.txt_HERE__
-COURSE_GAMSLICE
-}
-
-# Substring that must show up in the GAMS banner for the course
-# licence to be believed. Whenever this is set, the checks demand it:
-# with an embedded licence it outranks demo wording, without one the
-# banner needs it (plus no demo/expired wording) to PASS as course -
-# so a demo or foreign licence can never look like a PASS.
-MAGPIE_COURSE_LICENSEE="Potsdam-Institut"
-
-# ============================================================
-# END TEACHER SECTION
 # ============================================================
 
 set -u

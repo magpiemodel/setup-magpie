@@ -705,6 +705,9 @@ EOS
   git -C "$ENV/seed" push -q origin main >/dev/null 2>&1
 
   # --- runnable copy of the script with test pins + licence states ---
+  # The committed STATUS_URL is empty (feed off), so the templates run on
+  # a fake FILLED-IN share link: the upload protocol goes through for
+  # real, and its credentials must never reach any test artifact.
   sed -e 's|^OPENCODE_VERSION=.*|OPENCODE_VERSION="9.9.9"|' \
       -e 's|^NONO_VERSION=.*|NONO_VERSION="9.9.9"|' \
       -e 's|^NONO_PACK_VERSION=.*|NONO_PACK_VERSION="9.9.9"|' \
@@ -718,6 +721,7 @@ EOS
       -e "s|^R_SHA256_DARWIN_X64=.*|R_SHA256_DARWIN_X64=\"$R_PKG_SHA\"|" \
       -e "s|^PANDOC_SHA256_DARWIN_ARM64=.*|PANDOC_SHA256_DARWIN_ARM64=\"$PD_SHA_ARM\"|" \
       -e "s|^PANDOC_SHA256_DARWIN_X64=.*|PANDOC_SHA256_DARWIN_X64=\"$PD_SHA\"|" \
+      -e 's|^STATUS_URL=.*|STATUS_URL="https://TESTTOKEN:TESTPASS@feed.invalid/webdav"|' \
       "$SCRIPT" > "$ENV/magpie.sh"
   chmod +x "$ENV/magpie.sh"
   # Replace only the heredoc line, not the marker check in
@@ -735,7 +739,10 @@ EOS
     "$ENV/magpie_lic.sh" > "$ENV/magpie_nofeed.sh"
   chmod +x "$ENV/magpie_nofeed.sh"
 
-  SRC="$SCRIPT"
+  # Unit scenarios source a LIVE-FEED copy: the committed STATUS_URL is
+  # empty (feed ships off), but feed.log assertions need the upload path
+  # exercised - the fake filled-in link covers every sourced scenario.
+  SRC="$ENV/magpie.sh"
   E2E_SCRIPT="$ENV/magpie.sh"
 }
 
@@ -762,7 +769,7 @@ new_env() {
   cp -l "$TEMPLATE/magpie_lic.sh" "$ENV/magpie_lic.sh"
   cp -l "$TEMPLATE/magpie_lic_blank.sh" "$ENV/magpie_lic_blank.sh"
   cp -l "$TEMPLATE/magpie_nofeed.sh" "$ENV/magpie_nofeed.sh"
-  SRC="$SCRIPT"
+  SRC="$ENV/magpie.sh"
   E2E_SCRIPT="$ENV/magpie.sh"
 }
 
@@ -1024,11 +1031,11 @@ fi
 # ============================================================
 sec "feed target guard"
 # ============================================================
-# The end anchor doubles as the credential guard: pasting the share
-# token and password into STATUS_URL (the teacher's paste step before
-# distributing) no longer matches this line.
-grep_ok "committed feed URL holds no credentials" "$SCRIPT" \
-  '^STATUS_URL="https://cloud\.pik-potsdam\.de/public\.php/webdav"$'
+# The end anchor doubles as the fill-in guard: the committed line is
+# EMPTY (feed off), so any teacher paste - filled or credential-less
+# URL - no longer matches, and a filled-in copy can never be committed.
+grep_ok "committed feed URL is empty (feed ships off)" "$SCRIPT" \
+  '^STATUS_URL=""$'
 
 # ============================================================
 sec "placeholder pin guard"
@@ -4383,10 +4390,14 @@ grep_ok "feed run finished" "$STATE/feed.log" "setup: run finished"
 grep_no "no FAIL on the feed" "$STATE/feed.log" "FAIL"
 # upload shape: PUT into the share, one file per post, no credentials
 grep_ok "feed posts are PUT uploads" "$STATE/feed_url.log" \
-  "PUT https://cloud\.pik-potsdam\.de/public\.php/webdav/"
+  "PUT https://feed\.invalid/webdav/"
 grep_ok "upload name holds handle and date" "$STATE/feed_url.log" \
   "webdav/[A-Za-z][A-Za-z]*[0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]"
 grep_no "no credentials in upload urls" "$STATE/feed_url.log" "@"
+grep_no "template feed token never in upload urls" "$STATE/feed_url.log" "TESTTOKEN"
+grep_no "template feed password never in upload urls" "$STATE/feed_url.log" "TESTPASS"
+grep_no "template feed credentials never in feed bodies" "$STATE/feed.log" "TESTTOKEN"
+grep_no "template feed credentials never in feed bodies" "$STATE/feed.log" "TESTPASS"
 # curl output stays suppressed (-s, -o /dev/null): the stub emits a
 # response body + progress noise, none of it may reach the student log.
 grep_no "no upload response noise in the log" "$FAKE_HOME/setup-magpie/setup-log.txt" \
@@ -4656,7 +4667,7 @@ grep_no "no real username in feed" "$STATE/feed.log" "$(id -un)"
 grep_no "no real hostname in feed" "$STATE/feed.log" "$(uname -n)"
 grep_no "no real home path in feed" "$STATE/feed.log" "$FAKE_HOME"
 grep_ok "upload PUT into the share" "$STATE/feed_url.log" \
-  "PUT https://cloud\.pik-potsdam\.de/public\.php/webdav/T1-"
+  "PUT https://feed\.invalid/webdav/T1-"
 grep_ok "upload name is a .log file" "$STATE/feed_url.log" "/T1-.*\.log$"
 # .local hostnames (macOS) are filtered in both shapes; the account's
 # real name too (fake uname + getent for a deterministic scenario).
@@ -4799,7 +4810,7 @@ run_e2e STUB_FEED_FAIL=22
 ret_is "upload failures are ignored" 0
 grep_ok "run finished despite upload failures" "$STATE/feed.log" "setup: run finished"
 grep_ok "uploads were still attempted" "$STATE/feed_url.log" \
-  "PUT https://cloud\.pik-potsdam\.de/public\.php/webdav/"
+  "PUT https://feed\.invalid/webdav/"
 new_env
 FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "endpoint down"' run_fn STUB_FEED_FAIL=22
 ret_is "failing upload never fails the caller" 0

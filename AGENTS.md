@@ -67,29 +67,28 @@ On Linux, silence it by unpacking the static GitHub-release binary to
   - No keystroke rituals ("switch agents and I'll implement") — they turn any
     later switch into false consent. Nothing released it → stop and ask.
 - Commit style: short, lowercase, one-line what-fixed (see `git log`). Commit
-  only when explicitly told to — the one exception is a converged review-fix
-  loop (next section), which closes itself with a commit.
+  only when explicitly told to — the one exception is a user-approved
+  converged review-fix loop (next section), which closes itself with a
+  commit.
 
 ## Review-fix loop
 
-- Behavior changes to a course script go through the loop: a fresh
-  reviewer-and-fixer subagent per round, until one reports `CONVERGED`. A
-  round that fixed something substantial is `NOT CONVERGED` by definition —
-  only a fresh round that finds nothing converges.
-- Rounds never commit. On `CONVERGED` the orchestrator commits immediately;
-  a converged change set never stays in the working tree.
-- Rounds never move HEAD or the tree: no `git checkout`, `git switch`,
-  `git stash`, `git reset`. Read a baseline file with `git show <sha>:<path>`.
-  A round that checked out the baseline detached the repo once, and the
-  loop-closing commit landed outside `main` as a result.
-- The loop-closing commit ends with a trailer recording the loop:
-  `Review-Fix-Loop: converged rounds=<N> baseline=<sha> build=<hash>`.
-  `<hash>` is `bash setup-magpie.sh --script-hash` re-read after the last
-  round — that is the build students' logs will report.
-- Read back the last loop-closed commit with
-  `git log --grep='Review-Fix-Loop: converged' -1 --format='%H %s'`. The
-  trailer is the only record, so nothing can go stale (a commit can never
-  contain its own hash).
+- Follow the `review-fix-loop` skill (orchestrator is pure, fresh
+  reviewer-and-fixer subagent per round; only a fresh round that finds
+  nothing is `CONVERGED`). Behavior changes to a course script warrant
+  PROPOSING the loop to the user — start it only after explicit user
+  approval, never autonomously.
+- Repo addition to every round prompt: rounds never move HEAD or the
+  tree — no `git checkout`, `git switch`, `git stash`, `git reset`.
+  Read a baseline file with `git show <sha>:<path>`. A round that
+  checked out the baseline detached the repo once, and the loop-closing
+  commit landed outside `main` as a result.
+- Repo override of the skill's finish rule: on `CONVERGED` the
+  orchestrator commits immediately; a converged change set never stays
+  in the working tree. The repo trailer extends the skill's with
+  ` build=<hash>`, where `<hash>` is
+  `bash setup-magpie.sh --script-hash` re-read after the last round —
+  that is the build students' logs will report.
 
 ## Harness idioms (setup-magpie suite)
 

@@ -211,8 +211,11 @@ any pin is empty or `TBD`.
   https://github.com/jgm/pandoc/releases/latest (pandoc), the GAMS CDN
   distributions folder, and the opencode npm registry / nono releases.
 
-The TEACHER SECTION below the pins holds `STATUS_URL` ("" disables the
-feed), `magpie_licence_text()` - the single place the teacher pastes
+The TEACHER SECTION sits at the very top of the file, above the pinned
+block, so the fill-ins are what a teacher meets on opening it. It holds
+`STATUS_URL` (committed `""` = feed off - without the share credentials
+the endpoint answers nothing anyway; see 9),
+`magpie_licence_text()` - the single place the teacher pastes
 `gamslice.txt` (placeholder still inside = early warning on screen +
 feed, nothing is written) - and `MAGPIE_COURSE_LICENSEE`
 (`Potsdam-Institut`): the substring the checks demand in the GAMS
@@ -1034,19 +1037,23 @@ also the feed post and a green run must never read as an open action.
 ## 9. Upload protocol (feed folder `https://cloud.pik-potsdam.de/public.php/webdav`)
 
 `STATUS_URL` is the WebDAV URL of a PIK Nextcloud folder shared
-"upload only". The share credentials go directly after `https://`,
-where curl reads them from the URL - full example, `SHARE-TOKEN` and
-`SHARE-PASSWORD` being the teacher's paste step:
+"upload only". Committed empty: without the share credentials the
+endpoint answers nothing, so the public build ships with the feed off
+and all diagnostics stay in the local log. The teacher's fill-in is
+the full share URL, with the credentials directly after `https://`,
+where curl reads them from the URL - `SHARE-TOKEN` and
+`SHARE-PASSWORD` placeholders in the section's example:
 
 `https://SHARE-TOKEN:SHARE-PASSWORD@cloud.pik-potsdam.de/public.php/webdav`
 
 The filled-in file is NEVER committed (public repository); the anchored
-test on that line catches it, because credentials in the URL make the
-line no longer match. Upload-only means holders of the credential can
-write but cannot read or list: write-only by construction.
-`STATUS_URL=""` disables uploading entirely; a refused or unreachable
-upload is silent (`curl -s`, `|| true`), so the course endpoint can die
-mid-run without costing a student their setup.
+test on that line catches it, pinning the EMPTY line - any fill-in,
+credential-bearing or not, no longer matches. Upload-only means holders
+of the credential can write but cannot read or list: write-only by
+construction. `STATUS_URL=""` disables uploading entirely (the shipped
+default); a refused or unreachable upload is silent (`curl -s`,
+`|| true`), so the course endpoint can die mid-run without costing a
+student their setup.
 
 Every post: `<handle> | <OS> <arch> | v<hash> | <text>` (text may be
 multi-line) is written to a `mktemp` file and sent with `curl -m 5 -T
@@ -1205,10 +1212,12 @@ source text (`curl -sS -fL --retry 4 --retry-delay 5
 --retry-all-errors`, `--connect-timeout 15 --max-time 900`,
 `magpie_curl -C - -o` - a quiet flag drop would keep the behavioural
 download tests green while course downloads lose retries and the stall
-guard); feed target guard (anchored credential-free `STATUS_URL`); PUT
+guard); feed target guard (anchored EMPTY `STATUS_URL` - any
+fill-in, credential-bearing or not, breaks the anchor); PUT
 uploads recorded with credentials stripped - the stub strips (a password
 holding "@" too), a fake filled-in link proves no token/password reaches
-any artifact (start
+any artifact (the harness templates run ON one, so every E2E feed
+assertion doubles as the leak guard; start
 with masked-hash header, check block, FAIL, run finished); upload names
 unique (handle-date-time-pid-counter, two posts in one second);
 version-hash fill-in invariance (`--script-hash`: one hash for the
@@ -1423,16 +1432,19 @@ checks green, run 47120135563 (2026-12-03).
 
 ## 12. Teacher to-do before the session
 
-1. Paste `gamslice.txt` between the COURSE_GAMSLICE markers - in this
-   ONE file only (the two old scripts are gone).
-2. Insert the share token and password right after `https://` in
-   `STATUS_URL` (see 9) - NEVER commit or upload the filled-in file.
-3. Run `bash setup-magpie.sh --script-hash` on the filled file and
+1. Fill in the TEACHER SECTION at the very top of the file:
+   a. Paste `gamslice.txt` between the COURSE_GAMSLICE markers - in
+      this ONE file only (the two old scripts are gone).
+   b. Paste the full share URL into `STATUS_URL` - token and password
+      right after `https://` (see 9). The committed line is empty, so
+      this step is what switches the feed on - NEVER commit or upload
+      the filled-in file.
+2. Run `bash setup-magpie.sh --script-hash` on the filled file and
    record the printed hash with the build: the fill-ins are masked out
    (see 9), so every distributed copy reports this one hash.
-4. Upload `setup-magpie.sh` to Moodle (licence + credentials inside =
+3. Upload `setup-magpie.sh` to Moodle (licence + credentials inside =
    course-only).
-5. Run the live tests in 11; extend the profile read/write-list if a
+4. Run the live tests in 11; extend the profile read/write-list if a
    denial appears.
-6. Read the feed folder in the Nextcloud web UI during the session;
+5. Read the feed folder in the Nextcloud web UI during the session;
    afterwards untick the share link and delete the folder (see 9).
