@@ -1169,7 +1169,11 @@ instead, so an offline student still has something to read.
 The EXIT trap reports unexpected
 deaths as "setup: CRASH exit=<code>" + last 10 log lines (same cap):
 any code but 0/130, or 1 without a prior FAIL post; never in the
-check-only child (the gate reports there). Teacher reads the folder in
+check-only child (the gate reports there). That child skips the lock
+cleanup too: `--check-only` never takes the lock and that sandbox cannot
+see the work dir, so reading `.setup.lock/pid` there is a denial with
+nothing to decide (reported exactly that way on a real macOS machine).
+Teacher reads the folder in
 the Nextcloud web UI (no live page: files arrive as runs progress, and
 `watch` on the folder listing works too), uses code names to track
 FAIL/silent students. Students that never appear in the folder never
@@ -1485,8 +1489,32 @@ targets, unattended CLT install, CONOPT in the overnight run log, HU
 answer on HU network, the full day-one run incl. the real ~40 min
 full run on Intel + Apple Silicon +
 WSL, read/write-list completeness of `magpie-profile` (expect one denial
-round per platform), stdin forwarding of `nono run` to the sandboxed
+round, and it can only be read on macOS - see below), stdin forwarding
+of `nono run` to the sandboxed
 child (the full-run prompt answers rely on it).
+
+Denial rounds are a macOS method only (measured with nono 0.82.0 on
+Linux): inside a Landlock sandbox a denied read returns `EACCES` for the
+program that asked, while nono's own footer says "No path denials were
+observed" and `--diagnostics-json` lists none - Landlock never reports a
+denial to userspace, only Seatbelt does. A missing grant on Linux is
+therefore visible only as the failing command's own error, and the
+completion check for this class runs on macOS: which sandboxed session
+denied what is read from the adjacency in the setup log, and the
+`command` field of `~/.local/state/nono/sessions/<id>.json` names the
+program that ran there.
+
+Accepted residual, not pending work: one read of
+`~/setup-magpie/setup-log.txt` is still reported inside the sandboxed
+hydrate and full-run children. Those children run R, not this script, and
+no path here reads the log from inside a sandbox - the failure post and
+the crash tail are its only two readers and neither runs there - so the
+reader lives outside this repo and naming it would take a macOS session
+listing. Nothing depends on the answer, so the maintainer closed it as
+cosmetic on 2026-12-04: no grant, no profile change, no student dispatch.
+The other path of that pair, `.setup.lock/pid`, was ours and is fixed
+instead of granted (7), so the profile and `MAGPIE_PROFILE_SCHEMA` stay
+untouched by this class of problem.
 
 Real-machine verification of the I16 SDK pin (6.9): dispatched through
 `mac-bench.yml`'s pre-input on an Apple-silicon runner (one-shot tool,

@@ -1187,6 +1187,27 @@ file_ok "first run download untouched" "$FAKE_HOME/setup-magpie/setup-dl-gams.ex
 file_ok "first run keepalive pidfile untouched" "$FAKE_HOME/setup-magpie/.keepalive.pid"
 if [ -n "$KPID" ] && kill -0 "$KPID" 2>/dev/null; then ok "first run keepalive not killed"; else no "first run keepalive not killed"; fi
 kill "$KPID" 2>/dev/null
+# The sandbox gate child must leave the lock alone: --check-only never
+# takes it, and that sandbox cannot see the work dir at all, so its pid
+# read is a denial with nothing to decide (real case: Beaver430's log
+# carries a denial block for .setup.lock/pid after the gate child).
+new_env
+mkdir -p "$FAKE_HOME/setup-magpie/.setup.lock"
+FN_BODY='MAGPIE_CHECK_ONLY=1
+printf "%s\n" "$$" > "$MAGPIE_SETUP_DIR/.setup.lock/pid"
+magpie_arm_traps' run_fn
+ret_is "gate child exits clean" 0
+file_ok "child leaves the lock, even on a matching pid" \
+  "$FAKE_HOME/setup-magpie/.setup.lock/pid"
+# Without the child flag the owner's cleanup still runs, so the guard
+# above cannot rot into "nobody ever releases the lock".
+new_env
+mkdir -p "$FAKE_HOME/setup-magpie/.setup.lock"
+FN_BODY='printf "%s\n" "$$" > "$MAGPIE_SETUP_DIR/.setup.lock/pid"
+magpie_arm_traps' run_fn
+ret_is "owner exits clean" 0
+nofile_ok "owner releases its own lock on exit" \
+  "$FAKE_HOME/setup-magpie/.setup.lock"
 
 # ============================================================
 sec "cold fail path (before MAGPIE_OS is set)"

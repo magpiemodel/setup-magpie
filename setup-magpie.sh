@@ -697,7 +697,10 @@ magpie_cleanup() {
       "$(tail -n 10 "$MAGPIE_SETUP_DIR/setup-log.txt" 2>/dev/null | head -c 3200)")"
   fi
   lock="$MAGPIE_SETUP_DIR/.setup.lock"
-  if [ -f "$lock/pid" ] && [ "$(cat "$lock/pid" 2>/dev/null)" = "$$" ]; then
+  # A sandbox gate child never holds the lock, and that sandbox cannot see
+  # the work dir: skip the pid read there (nothing left to decide).
+  if [ -z "${MAGPIE_CHECK_ONLY:-}" ] \
+  && [ -f "$lock/pid" ] && [ "$(cat "$lock/pid" 2>/dev/null)" = "$$" ]; then
     magpie_stop_keepalive
     for leftover in "$MAGPIE_SETUP_DIR"/setup-dl-*; do
       rm -f "$leftover"
