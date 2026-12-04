@@ -112,10 +112,10 @@ failure the screen names the step, the code name and the path of
   a first run restarts R once) is part of the exit-0 guarantee. Escape
   hatch: env `MAGPIE_FULL_RUN=0` skips it (screen + feed note, checks
   line SKIP, no marker - setup still exits 0). The run gets ONE attempt
-  plus one sanctioned fresh-R retry, keyed solely to the `Please restart
-  R` signature (6.10); any other failure goes straight to the failure
-  verdict, exit 1 - the next manual rerun redoes it (the marker stays
-  unwritten until verified).
+  plus one sanctioned retry, keyed to named crash signatures only -
+  never to a generic error (6.10); any other failure goes straight to
+  the failure verdict, exit 1 - the next manual rerun redoes it (the
+  marker stays unwritten until verified).
 - Licence-free mode: the flag `--no-course-licence` (or the same name as
   exported env `MAGPIE_NO_COURSE_LICENCE=1`) declares a machine that is
   MEANT to have no course gamslice - a CI runner, any machine before the
@@ -749,7 +749,14 @@ granted via `MAGPIE_TOOLCHAIN_DIRS_DARWIN` (6.7), so an SDK swap stays
 inside granted paths and `MAGPIE_PROFILE_SCHEMA` does NOT change. The
 pin reaches the sandboxed children the way `licmode` does: both
 `nono run` call sites spell `SDKROOT=<pin>` into their explicit env
-list whenever `MAGPIE_SDK_PIN` is set (6.7, 6.10).
+list whenever `MAGPIE_SDK_PIN` is set (6.7, 6.10). What the probe
+decided also rides along in every failure post
+(`sdk pin: adopted <path>` / `sdk pin: no installed SDK links -
+continuing unpinned` / `sdk pin: default toolchain links`, 7):
+the decision itself lives in a local log the student has to send first,
+and without it a mac failure cannot be read as "the pin worked", "the
+pin never fired" or "nothing linked at all" - three outcomes, three
+distinct lines, so an unpinned broken machine never prints as healthy.
 
 ### 6.10 full default run (sandboxed)
 
@@ -858,6 +865,42 @@ one call site covers all three entries - normal, licence-free and the
 crash-frame re-entry below - and that re-entry is the point: a stop
 mid-install is exactly what leaves a fresh lock behind. It can never
 fail the gate: always returns 0.
+**Damaged downloads (helper `magpie_sweep_damaged_downloads`).**
+`renv` downloads a package wave with `curl --parallel`, and that path
+counts a transfer as good once the file exists and is non-empty - the
+"can this archive be read" check exists only in its sequential path, so
+nothing downstream ever looks inside the file. A connection cut
+mid-transfer therefore leaves a TRUNCATED archive in the renv cache, and
+the cache is reused forever: every later install from that entry dies on
+`truncated gzip input`, on a machine that did nothing wrong but have a
+weak link (observed, Beaver430: `callr` and `bslib` after 50 minutes of
+downloads; the compiles themselves were fine - the SDK pin of 6.9 had
+already fixed those). Waiting for the failure is not a repair: the next
+run, and the gate hydrate inside it, hit the same entry. So the sweep
+verifies every cached archive with the same `tar tzf` that renv itself
+extracts with, and deletes the damaged ones - the next attempt then
+simply downloads them again. Two roots only: `$RENV_PATHS_CACHE` plus the
+macOS R user cache (`~/Library/Caches/org.R-project.R/R/renv`, where
+renv's own binary cache lives), `*.tgz` / `*.tar.gz` only, paths straight
+from `find -print0` into `read -r -d ''` so no file name can split a
+deletion. Capped at 50 files: an incident damages a handful of entries,
+and emptying a cache would force a full re-download over the very link
+that caused the damage - the same reason the parallel downloads stay as
+they are (sequential would take hours on that link). The check is only
+trusted after `tar` has read a control archive it wrote itself: a missing
+or broken `tar` must never empty a cache, it only skips (logged). What
+was cleared is named in the log, plus one screen line
+("damaged package downloads were cleared - they get downloaded again") -
+the wait needs a reason, students otherwise read it as a hang. Like the
+lock sweep it runs unsandboxed in the PARENT, so `magpie-profile.json` is
+unchanged and the profile schema is NOT bumped. Two call sites, both
+inside the paths that download: the readiness gate (after its announce -
+the scan grows with the cache, so it must never run before "just wait",
+unlike the lock sweep before it; and before its probe, so a machine
+poisoned by an earlier run recovers without reaching the hour)
+and the run step's damaged-download retry below (damage the run causes
+itself, which no pre-run sweep can prevent). It can never fail the gate:
+always returns 0.
 **The two prompts.** With renv active (every course machine) `start.R`'s
 top block can ask exactly two questions, in this order, and nothing else
 in the whole run reads stdin (the bootstrap hydrate is `prompt = FALSE`
@@ -908,7 +951,7 @@ script of the default postprocessing `cfg$output <- c("output_check",
 "extra/disaggregation", "rds_report")`, which the run-folder
 `submit.R` runs automatically via `sys.source("output.R")` - no extra
 `output.R` call needed). A non-zero child exit normally fails
-regardless of artifacts - with TWO exceptions: if the child log
+regardless of artifacts - with THREE exceptions: if the child log
 contains `Please restart R`, the update-to-latest stopped a loaded
 namespace as described above, and the step runs ONE fresh R session
 (screen line "package update restarted R, model run starts now", the
@@ -918,11 +961,20 @@ shows the I11 crash frame - BOTH `loadNamespace` AND `getLine` present
 grepping messages unsafe - only the frame names are) - then the run
 itself broke the library the gate had just proven, so the gate runs
 once more before the retry (probe; one repair when it fails; repair
-fails = the gate verdict, no retry). STILL ONE retry in total: the
-signatures are tested on the first attempt only, and after the retry a
-non-zero exit or a missing new complete folder fails the step. The
-signatures are keyed narrowly on purpose: an `updateRenv()` that dies
-on a download/build error has no signature and is a real failure, and
+fails = the gate verdict, no retry); if THIS attempt's run renv log
+names a damaged download - `truncated gzip input` or `error
+decompressing archive` (I17, helper `magpie_run_renv_damaged`) - the
+cache entry is cleared first and the retry simply downloads it again.
+That third signature is the only one read from the run folder's
+`log_renv.txt` rather than the child log: renv prints its summary line
+to the console and keeps the tar-level error in that file, so the child
+log cannot carry it (observed, Beaver430). It also requires the newest
+run folder to be one THIS attempt created - otherwise one old run's log
+would reopen the branch on every later failure. STILL ONE retry in
+total: the signatures are tested on the first attempt only, and after
+the retry a non-zero exit or a missing new complete folder fails the
+step. The signatures are keyed narrowly on purpose: a build error (a
+compile, a missing header) has no signature and is a real failure, and
 retrying a swallowed model error would burn an hour to reproduce it.
 Any failure:
 `magpie_fail "full magpie run (check the run folder under ~/magpie)"`,
@@ -943,9 +995,22 @@ Partial/failed run folders stay where they are (decision: never clean).
 - `magpie_fail` additionally feeds `setup: FAIL <step>` + the detail
   block (capped at 3200 B) before exiting, so the teacher reads a log
   tail, not just the step name. The detail = `System: <sys> | <arch> |
-  code name: <handle>` + (`FAILED STEP (twice, reproducible): <step>`
-  for step failures, the results list for check failures) + last 25 log
-  lines. On screen, instead: `SETUP FAILED (twice, reproducible):
+  code name: <handle>` + one of `sdk pin: adopted <path>`,
+  `sdk pin: no installed SDK links - continuing unpinned`,
+  `sdk pin: default toolchain links` (only when the 6.9 probe ran on
+  this machine - without it a mac failure cannot be read as "the pin
+  worked", "the pin never fired" or "nothing links at all"; the three
+  outcomes never share a line) + (`FAILED STEP (twice,
+  reproducible): <step>` for step failures, the results list for check
+  failures) + `--- last 12 run renv log lines ---` (the newest run
+  folder's `log_renv.txt`, when it exists - it holds the one error the
+  console never shows, a damaged download, I17) + last 25 log lines.
+  That ORDER is the point: the cap exists because the machines that
+  fail are the ones whose post may not fit through their own link, so
+  the bytes are spent on the detail the reader cannot get elsewhere -
+  a cut post loses the setup tail from its newest line onward (the one
+  newest line itself survives inside `FAILED STEP`), never the renv
+  section ahead of it. On screen, instead: `SETUP FAILED (twice, reproducible):
   <step>`, the check results (check failures only), `  your code name:
   <handle> - tell the TA this`, `  everything else:
   ~/setup-magpie/setup-log.txt`. No AI prompt, no `##` frame, no
@@ -1093,10 +1158,11 @@ profile pulled); "setup: full run start" /
 "setup: retry pass 2 after: <step>" when the fresh-process retry
 starts; the check block; "sandbox check result"; "setup: run
 finished". `setup: FAIL <step>` before every abort carries the detail
-block (system string, check results or failed step, last 25 log
-lines) in the same post, capped at 3200 bytes for the whole
-block (kept from the old transport: no server limit forces it now, and
-small posts stay readable in the folder). `magpie_feed_on` (URL set +
+block (system string, SDK pin decision, check results or failed step,
+the newest run's renv log tail, last 25 log lines - see 7 for what each
+is for and why they sit in that order) in the same post, capped at 3200
+bytes for the whole block (kept from the old transport: no server limit
+forces it now, and small posts stay readable in the folder). `magpie_feed_on` (URL set +
 curl present) is what `magpie_fail` checks to decide whether that post
 happened: with no feed available the last 25 log lines go to the screen
 instead, so an offline student still has something to read.
@@ -1429,6 +1495,16 @@ linking (hard validity gate), the sourced script's probe must then adopt
 the older working SDK and linking must work again, healthy machines stay
 untouched and a machine with nothing linkable continues unpinned - 15
 checks green, run 47120135563 (2026-12-03).
+
+Real-machine confirmation on the machine that reported I16 (Beaver430,
+macOS 26.6.2, build v616030f430b9, 2026-12-03): its own setup log shows
+the default SDK failing to link, `MacOSX26.sdk` adopted, and then EVERY
+source compile of the run renv succeeding (`S7`, `processx`, `curl`,
+`ggplot2`, `sass`) - the twelve renv failures of the pre-pin build are
+gone. What that run then died on was a damaged download (I17), not the
+SDK. The I17 sweep is harness-covered only: pending its first real run
+on that same machine, which is deliberately left in its broken state so
+the sweep has something to clear.
 
 ## 12. Teacher to-do before the session
 

@@ -387,6 +387,31 @@ case "$*" in
       exit 1
     fi
     if [ "${STUB_FULLRUN_NOTHING:-0}" = "1" ]; then exit 0; fi
+    # I17: renv's parallel download accepted a truncated archive, so the
+    # run renv dies. =1 fails the first call only (recovery), =2 every
+    # call (retry cap). The tar-level detail lands ONLY in the run
+    # folder's log_renv.txt - the console gets renv's summary line,
+    # which is what makes this failure unreadable from a FAIL upload.
+    # STUB_FULLRUN_LEAK_TGZ=<cache dir> models the damage the run itself
+    # causes: the truncated archive stays behind in the renv cache.
+    if [ "${STUB_FULLRUN_DAMAGED:-0}" = 2 ] \
+    || { [ "${STUB_FULLRUN_DAMAGED:-0}" = 1 ] && [ "$n" = 1 ]; }; then
+      mkdir -p "$d"
+      printf '%s\n' "Initializing run renv" \
+        "Successfully installed 263 packages in 45 seconds." \
+        "The following package(s) were not installed successfully:" \
+        "- [callr]: install failed" \
+        "error decompressing archive [error code 1]" \
+        "callr/help/callr.rdb: truncated gzip input: Unknown error: -1" \
+        "RENVLOGTAIL damaged download detail" > "$d/log_renv.txt"
+      if [ -n "${STUB_FULLRUN_LEAK_TGZ:-}" ]; then
+        mkdir -p "$STUB_FULLRUN_LEAK_TGZ"
+        printf 'truncated' > "$STUB_FULLRUN_LEAK_TGZ/callr_3.8.0.tgz"
+      fi
+      echo "Error : ! in callr subprocess." >&2
+      echo '! failed to install "bslib", "callr", "rmarkdown"' >&2
+      exit 1
+    fi
     mkdir -p "$d"
     touch "$d/fulldata.gdx" "$d/full.lst"
     if [ "${STUB_FULLRUN_NO_OUTPUT:-0}" = "1" ]; then exit 0; fi
@@ -809,13 +834,14 @@ _magpie_env_lock() {
   unset MAGPIE_GFORTRAN_DIR MAGPIE_GFORTRAN_DIR_NEW
   unset MAGPIE_GAMS_FRAMEWORK_DIR MAGPIE_TOOLCHAIN_DIRS
   unset MAGPIE_TOOLCHAIN_DIRS_DARWIN MAGPIE_DPKG_DIRS
-  unset MAGPIE_MAC_SDKS_DIR MAGPIE_SDK_PIN MAGPIE_SDK_PIN_DONE SDKROOT
+  unset MAGPIE_MAC_SDKS_DIR MAGPIE_SDK_PIN MAGPIE_SDK_PIN_DONE
+  unset MAGPIE_SDK_PIN_NOLINK SDKROOT
   unset STUB_APT_FAIL STUB_APT_INSTALL_FAILS STUB_BAD_ARCHIVE
   unset STUB_BAD_GAMS STUB_BAD_NONO STUB_CC_FAIL_ALL STUB_CC_FAIL_DEFAULT
   unset STUB_CC_GOOD_SDK STUB_CURL_DL_FAILS STUB_DF_AVAIL_KB
   unset STUB_DPKG_HALF STUB_DPKG_MISSING STUB_FC_PATH STUB_FEED_FAIL
-  unset STUB_FULLRUN_CAPTURE STUB_FULLRUN_CRASH STUB_FULLRUN_FAIL
-  unset STUB_FULLRUN_LEAK_LOCK
+  unset STUB_FULLRUN_CAPTURE STUB_FULLRUN_CRASH STUB_FULLRUN_DAMAGED
+  unset STUB_FULLRUN_FAIL STUB_FULLRUN_LEAK_LOCK STUB_FULLRUN_LEAK_TGZ
   unset STUB_FULLRUN_NOTHING STUB_FULLRUN_NO_OUTPUT STUB_FULLRUN_ONEFRAME
   unset STUB_FULLRUN_RESTART STUB_FULLRUN_RSCRIPT_EXIT STUB_GF_TARGET
   unset STUB_GAMS_BANNER STUB_HYDRATE_EXIT STUB_ID_ROOT STUB_INSTALLER_FAIL
@@ -3670,6 +3696,332 @@ magpie_sandbox_gate' run_fn
 ret_is "sandbox gate survives newline-only IFS" 0
 grep_ok "licmode reaches the child as one env word" "$STATE/nono.log" \
   "MAGPIE_CHECK_ONLY=1 MAGPIE_NO_COURSE_LICENCE=1 PATH="
+
+# ============================================================
+sec "damaged R package downloads (I17)"
+# ============================================================
+# A cut download leaves a truncated archive in the renv cache, and renv
+# reuses it forever: its parallel path calls a transfer good as soon as
+# the file exists and is non-empty, so nothing downstream re-checks it.
+# Every later install from that entry then dies on "truncated gzip
+# input" (real case Beaver430: callr + bslib after a 50-minute download
+# over a weak link; the tar detail sits only in the run folder's
+# log_renv.txt, so the FAIL upload showed nothing but renv's summary).
+new_env
+cachearch="$FAKE_HOME/.cache/R/renv/v0/binary/macos/R-4.6/repository/callr"
+mkdir -p "$cachearch" "$FAKE_HOME/.cache/R/renv/v0/pkgs" "$ENV/outside" "$ENV/src"
+printf 'real content\n' > "$ENV/src/keep.txt"
+tar czf "$cachearch/knitr_1.52.tgz" -C "$ENV" src/keep.txt
+tar czf "$ENV/outside/healthy.tgz" -C "$ENV" src/keep.txt
+printf 'truncated gzip stream' > "$cachearch/callr_3.8.0.tgz"
+printf 'truncated gzip stream' > "$FAKE_HOME/.cache/R/renv/v0/pkgs/bslib_0.12.0.tar.gz"
+printf 'truncated gzip stream' > "$ENV/outside/damaged.tgz"
+gzip < /dev/null > "$FAKE_HOME/.cache/R/renv/v0/pkgs/meta.dat"
+# The delete must never reach through a symlink: a linked archive and a
+# linked-in directory (whose real files live outside the roots) stay
+# whole - find's no-follow default is the shield here, pinned.
+ln -s "$ENV/outside/damaged.tgz" "$FAKE_HOME/.cache/R/renv/v0/pkgs/evil.tgz"
+ln -s "$ENV/outside" "$FAKE_HOME/.cache/R/renv/v0/linkdir"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_sweep_damaged_downloads' run_fn
+ret_is "sweep never fails the caller" 0
+nofile_ok "truncated .tgz cleared" "$cachearch/callr_3.8.0.tgz"
+nofile_ok "truncated .tar.gz cleared" \
+  "$FAKE_HOME/.cache/R/renv/v0/pkgs/bslib_0.12.0.tar.gz"
+file_ok "readable archive kept" "$cachearch/knitr_1.52.tgz"
+file_ok "archive outside the cache roots kept" "$ENV/outside/healthy.tgz"
+file_ok "damaged archive outside the cache roots kept" "$ENV/outside/damaged.tgz"
+file_ok "cache file without an archive suffix kept" \
+  "$FAKE_HOME/.cache/R/renv/v0/pkgs/meta.dat"
+file_ok "symlinked archive entry left whole" \
+  "$FAKE_HOME/.cache/R/renv/v0/pkgs/evil.tgz"
+file_ok "directory symlink in the cache left whole" \
+  "$FAKE_HOME/.cache/R/renv/v0/linkdir/damaged.tgz"
+grep_ok "cleared count logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "cleared 2 damaged package download"
+grep_ok "cleared archive named in the log" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" "callr_3.8.0.tgz"
+grep_no "kept archive not named as cleared" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" "knitr_1.52.tgz"
+grep_ok "student is told why packages arrive again" "$STATE/screen.txt" \
+  "damaged package downloads were cleared"
+# Whitespace is no shield either: a macOS account with a space in its
+# name puts one into every cache path, so a path must survive the
+# find -print0 | read -d '' pairing whole - split words must never
+# reach the delete (a split would miss the damaged file, and rm -f
+# makes the miss silent).
+new_env
+spaced="$FAKE_HOME/.cache/R/renv/v0/binary/a repo"
+mkdir -p "$spaced" "$ENV/src"
+printf 'x\n' > "$ENV/src/ok"
+tar czf "$spaced/good one.tgz" -C "$ENV" src/ok
+printf 'truncated' > "$spaced/bad one.tgz"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_sweep_damaged_downloads' run_fn
+ret_is "space names: sweep returns 0" 0
+nofile_ok "damaged archive with spaces in its paths cleared" \
+  "$spaced/bad one.tgz"
+file_ok "healthy archive with spaces in its paths kept" \
+  "$spaced/good one.tgz"
+grep_ok "space-name clear logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "cleared 1 damaged package download"
+# A healthy cache is a silent no-op (no log line, no screen line).
+new_env
+mkdir -p "$FAKE_HOME/.cache/R/renv/v0" "$ENV/src"
+printf 'x\n' > "$ENV/src/a"
+tar czf "$FAKE_HOME/.cache/R/renv/v0/a.tgz" -C "$ENV" src/a
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_sweep_damaged_downloads' run_fn
+ret_is "healthy cache: sweep returns 0" 0
+grep_no "healthy cache: nothing logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "damaged package download"
+grep_no "healthy cache: nothing on screen" "$STATE/screen.txt" "damaged"
+# The cap: a normal incident damages a handful of entries, and deleting
+# a whole cache would force a full re-download on the very link that
+# caused the damage.
+new_env
+capdir="$FAKE_HOME/.cache/R/renv/v0/binary/repository/pkg"
+mkdir -p "$capdir"
+n=1
+while [ "$n" -le 60 ]; do
+  printf 'truncated' > "$capdir/pkg$n.tgz"
+  n=$((n + 1))
+done
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_sweep_damaged_downloads' run_fn
+ret_is "cap scenario returns 0" 0
+left=$(find "$capdir" -name '*.tgz' | wc -l | tr -d ' ')
+if [ "$left" = 10 ]; then
+  ok "cap spares the 11th damaged file onward (10 left)"
+else
+  no "cap spares the 11th damaged file onward ($left left)"
+fi
+grep_ok "cap logged" "$FAKE_HOME/setup-magpie/setup-log.txt" "50 file cap"
+# A tar that cannot read its own control archive must never empty a
+# cache: the check itself is only trusted after it passes a known-good
+# archive.
+new_env
+mkdir -p "$ENV/brokentar" "$FAKE_HOME/.cache/R/renv/v0"
+printf 'truncated' > "$FAKE_HOME/.cache/R/renv/v0/keepme.tgz"
+printf '#!/bin/sh\nexit 1\n' > "$ENV/brokentar/tar"
+chmod 755 "$ENV/brokentar/tar"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1
+PATH="$ENV/brokentar:$PATH"; magpie_sweep_damaged_downloads' run_fn
+ret_is "broken tar cannot fail the caller" 0
+file_ok "no deletion when tar is unreadable" "$FAKE_HOME/.cache/R/renv/v0/keepme.tgz"
+grep_ok "skipped sweep says why" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "damaged-package sweep skipped: tar cannot read a control archive"
+# Same guarantee from the other side: a tar that WRITES the control
+# archive but fails to read any archive back - the false-positive shape
+# that would clear a whole healthy cache - is caught by the control's
+# read-back half. The stub delegates everything but "tzf" to the real tar.
+new_env
+mkdir -p "$ENV/writetar" "$FAKE_HOME/.cache/R/renv/v0"
+printf 'truncated' > "$FAKE_HOME/.cache/R/renv/v0/keepme.tgz"
+printf '#!/bin/sh\ncase " $* " in *" tzf "*) exit 1 ;; esac\nexec %s "$@"\n' \
+  "$(command -v tar)" > "$ENV/writetar/tar"
+chmod 755 "$ENV/writetar/tar"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1
+PATH="$ENV/writetar:$PATH"; magpie_sweep_damaged_downloads' run_fn
+ret_is "write-but-cannot-read tar cannot fail the caller" 0
+file_ok "no deletion when tar cannot read back" \
+  "$FAKE_HOME/.cache/R/renv/v0/keepme.tgz"
+grep_ok "cannot-read-back tar skips via the control" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "damaged-package sweep skipped: tar cannot read a control archive"
+# Prevention: the readiness gate runs the sweep before its probe, so a
+# machine whose cache was poisoned by an earlier run recovers on its
+# own next attempt - without reaching the hour.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+cached="$FAKE_HOME/.cache/R/renv/v0/binary/macos/R-4.6/repository/callr"
+mkdir -p "$cached"
+printf 'truncated' > "$cached/callr_3.8.0.tgz"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' run_fn
+ret_is "run proceeds after the pre-run sweep" 0
+nofile_ok "poisoned archive cleared before the run" "$cached/callr_3.8.0.tgz"
+grep_ok "pre-run sweep logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "cleared 1 damaged package download"
+SN=$(grep -n "damaged package downloads were cleared" "$STATE/screen.txt" | head -n 1 | cut -d: -f1)
+HN=$(grep -n "full magpie run, about an hour" "$STATE/screen.txt" | head -n 1 | cut -d: -f1)
+if [ -n "$SN" ] && [ -n "$HN" ] && [ "$SN" -lt "$HN" ]; then
+  ok "sweep runs before the hour is announced"
+else
+  no "sweep runs before the hour is announced"
+fi
+cnt_is "sweep costs no extra R call" "library(gms)" "$STATE/rscript.log" 1
+file_ok "marker written (after pre-run sweep)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+# The gate call site itself is pinned: the gate also guards the licence-
+# free path and the crash-frame re-entry, so the sweep must sit INSIDE
+# it - and after the announce, which is what covers the scan's minutes.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+cached="$FAKE_HOME/.cache/R/renv/v0/binary/macos/R-4.6/repository/callr"
+mkdir -p "$cached"
+printf 'truncated' > "$cached/callr_3.8.0.tgz"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+magpie_r_library_ready "$PATH"' run_fn
+ret_is "gate over a poisoned cache returns ready" 0
+nofile_ok "the gate itself clears the poisoned archive" "$cached/callr_3.8.0.tgz"
+WN=$(grep -n "just wait" "$STATE/screen.txt" | head -n 1 | cut -d: -f1)
+SN=$(grep -n "damaged package downloads were cleared" "$STATE/screen.txt" \
+  | head -n 1 | cut -d: -f1)
+if [ -n "$WN" ] && [ -n "$SN" ] && [ "$WN" -lt "$SN" ]; then
+  ok "announce covers the scan (wait line printed before clearing)"
+else
+  no "announce covers the scan (wait line printed before clearing)"
+fi
+# Recovery inside the run: the run's own download lands damaged. The
+# renv log of THAT attempt names it, the sweep clears it, one retry
+# finishes the job.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+cached="$FAKE_HOME/.cache/R/renv/v0/binary/macos/R-4.6/repository/callr"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="sandbox gate"
+magpie_step_full_run' run_fn STUB_FULLRUN_DAMAGED=1 STUB_FULLRUN_LEAK_TGZ="$cached"
+ret_is "damaged download is cleared and the run retries" 0
+nofile_ok "archive the run damaged is gone" "$cached/callr_3.8.0.tgz"
+grep_ok "recovery branch logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "damaged package download in the renv cache - cleared, one retry"
+cnt_is "damaged retry is the one and only retry" \
+  "start.R runscripts=default.R submit=direct" "$STATE/rscript.log" 2
+cnt_is "damaged retry costs no second gate" "library(gms)" "$STATE/rscript.log" 1
+file_ok "marker written (after damaged retry)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+grep_ok "finished fed (after damaged retry)" "$STATE/feed.log" "setup: full run finished"
+# Second damaged attempt: the retry stays capped, and the FAIL upload
+# carries the detail that the console never showed.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+cached="$FAKE_HOME/.cache/R/renv/v0/binary/macos/R-4.6/repository/callr"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="sandbox gate"
+magpie_step_full_run' run_fn STUB_FULLRUN_DAMAGED=2 STUB_FULLRUN_LEAK_TGZ="$cached"
+ret_is "second damaged attempt hits the verdict" 1
+cnt_is "damaged retry capped at one" \
+  "start.R runscripts=default.R submit=direct" "$STATE/rscript.log" 2
+cnt_is "one sweep for the two damaged attempts" \
+  "damaged package download in the renv cache" "$FAKE_HOME/setup-magpie/setup-log.txt" 1
+nofile_ok "no marker after a capped damaged retry" \
+  "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+file_ok "freshly damaged archive waits for the next run's sweep" \
+  "$cached/callr_3.8.0.tgz"
+grep_ok "FAIL body carries the run renv section" "$STATE/feed.log" \
+  "--- last 12 run renv log lines ---"
+grep_ok "FAIL body carries the renv detail" "$STATE/feed.log" \
+  "RENVLOGTAIL damaged download detail"
+# An OLD run folder with the same signature must not reopen the branch:
+# only a folder this attempt created counts, and this run left none.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00" \
+    "$FAKE_HOME/setup-magpie"
+printf '%s\n' "error decompressing archive [error code 1]" \
+  "truncated gzip input" > "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00/log_renv.txt"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="sandbox gate" magpie_step_full_run' \
+  run_fn STUB_FULLRUN_ONEFRAME=1
+ret_is "an old damaged log earns no retry" 1
+grep_no "old damaged log never opens the branch" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" "cleared, one retry"
+cnt_is "old damaged log: no second attempt" \
+  "start.R runscripts=default.R submit=direct" "$STATE/rscript.log" 1
+# Each damaged signature alone must open the branch (different renv/R
+# versions print different halves of the error), and neither must not.
+new_env
+mkdir -p "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00" \
+    "$FAKE_HOME/setup-magpie"
+RN="$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00/log_renv.txt"
+printf 'callr/help/callr.rdb: truncated gzip input: Unknown error: -1\n' > "$RN"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_run_renv_damaged ""' run_fn
+ret_is "truncated-gzip signature alone opens the branch" 0
+printf 'error decompressing archive [error code 1]\n' > "$RN"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_run_renv_damaged ""' run_fn
+ret_is "error-decompressing signature alone opens the branch" 0
+printf 'Successfully installed 263 packages in 45 seconds.\n' > "$RN"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_run_renv_damaged ""' run_fn
+ret_is "a clean renv log does not open the branch" 1
+# FAIL upload details: the run renv tail has PRIORITY over the setup log
+# tail (the 3200-byte cap keeps the upload small because the machines
+# that fail are the ones whose upload may not fit through the link), and
+# the SDK pin decision rides along when the probe ran.
+new_env
+mkdir -p "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00" \
+    "$FAKE_HOME/setup-magpie"
+printf '%s\n' "renv line 1" "renv line 2" "RENVTAIL keepme detail from the run renv" \
+  > "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00/log_renv.txt"
+awk 'BEGIN { for (i = 1; i <= 300; i++) { s = sprintf("filler%03d ", i)
+  for (j = 1; j <= 20; j++) { s = s "xxxxxxxxxxxxxxxxxxxx" }
+  print s } }' > "$FAKE_HOME/setup-magpie/setup-log.txt"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1
+MAGPIE_SDK_PIN_DONE=1 MAGPIE_SDK_PIN=/SDKs/MacOSX26.sdk; magpie_fail "full magpie run"' run_fn
+ret_is "fail with renv tail exits 1" 1
+grep_ok "renv section header in the post" "$STATE/feed.log" \
+  "--- last 12 run renv log lines ---"
+grep_ok "renv detail survives the cap" "$STATE/feed.log" "RENVTAIL keepme"
+grep_ok "sdk pin adoption rides along in the post" "$STATE/feed.log" \
+  "sdk pin: adopted /SDKs/MacOSX26.sdk"
+grep_ok "FAILED STEP still first" "$STATE/feed.log" "FAILED STEP: full magpie run"
+# These filler lines are 410 bytes each, so ~6 of the 25 fit the cap;
+# the cut end is the log's newest lines - the one that matters most
+# already rides in FAILED STEP.
+grep_no "setup tail cut once its budget is used" "$STATE/feed.log" "filler290"
+bodybytes=$(wc -c < "$STATE/feed.log" | tr -d ' ')
+if [ "$bodybytes" -le 3300 ]; then
+  ok "post stays inside the upload budget ($bodybytes bytes)"
+else
+  no "post stays inside the upload budget ($bodybytes bytes)"
+fi
+# The post line must mirror the probe's real decision - all three of
+# them (wired through magpie_mac_pin_sdk, not hand-set): claiming
+# "default toolchain links" on a machine where nothing links would be
+# the one reading worse than no line at all.
+new_env
+put_cc
+mkdir -p "$FAKE_HOME/setup-magpie"
+printf '[2026-12-04 00:00:00] link error\n' > "$FAKE_HOME/setup-magpie/setup-log.txt"
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_HANDLE=T1; magpie_mac_pin_sdk
+magpie_fail "solver step"' run_fn
+ret_is "fail after a healthy probe exits 1" 1
+grep_ok "healthy probe post line: default toolchain links" "$STATE/feed.log" \
+  "sdk pin: default toolchain links"
+new_env
+put_cc
+mkdir -p "$FAKE_HOME/SDKs/MacOSX27.0.sdk" "$FAKE_HOME/setup-magpie"
+printf '[2026-12-04 00:00:00] link error\n' > "$FAKE_HOME/setup-magpie/setup-log.txt"
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_HANDLE=T1; magpie_mac_pin_sdk
+magpie_fail "full magpie run"' \
+  run_fn STUB_CC_FAIL_ALL=1 MAGPIE_MAC_SDKS_DIR="$FAKE_HOME/SDKs"
+ret_is "fail on an unpinned broken machine exits 1" 1
+grep_ok "no-link state named in the post" "$STATE/feed.log" \
+  "sdk pin: no installed SDK links"
+grep_no "the no-link post never claims the default links" "$STATE/feed.log" \
+  "sdk pin: default toolchain links"
+# No run folder yet (first run, or a step before the run): no renv
+# section, and no pin line where the probe never ran.
+new_env
+mkdir -p "$FAKE_HOME/setup-magpie"
+printf '[2026-12-04 00:00:00] the real error line\n' > "$FAKE_HOME/setup-magpie/setup-log.txt"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_fail "no run yet"' run_fn
+ret_is "fail without a run folder exits 1" 1
+grep_no "no renv section without a run folder" "$STATE/feed.log" \
+  "--- last 12 run renv log lines ---"
+grep_no "no sdk pin line when the probe never ran" "$STATE/feed.log" "sdk pin:"
+grep_ok "log tail unchanged without a run folder" "$STATE/feed.log" \
+  "the real error line"
+# A run folder that has no renv log (the run died before renv ran).
+new_env
+mkdir -p "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00" \
+    "$FAKE_HOME/setup-magpie"
+printf '[2026-12-04 00:00:00] licence error\n' > "$FAKE_HOME/setup-magpie/setup-log.txt"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_fail "solver step"' run_fn
+grep_no "no renv section when the run left no renv log" "$STATE/feed.log" \
+  "--- last 12 run renv log lines ---"
 
 # ============================================================
 sec "macOS SDK pin (I16)"

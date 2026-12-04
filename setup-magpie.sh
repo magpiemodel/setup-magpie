@@ -417,18 +417,39 @@ magpie_fail() {
     fi
   fi
   logfile="$MAGPIE_SETUP_DIR/setup-log.txt"
-  # The log tail rides along (capped): whoever reads the feed needs the
-  # context, not just the step name.
+  # The tails ride along (capped): whoever reads the feed needs the
+  # context, not just the step name. The cap stays small because the
+  # machines that fail are the ones whose upload may not fit through
+  # their own link, so order matters most: the run's renv log comes
+  # BEFORE the setup log tail, because it holds the one error the
+  # console never shows (a damaged download, I17), while the setup tail
+  # usually repeats what the step name already says. The SDK pin
+  # decision travels too: without it a mac failure cannot be read as
+  # "pin worked", "pin never fired" or "nothing links at all".
+  renvlog=$(magpie_run_renv_log)
   detail=$(
     {
       printf 'System: %s | %s | code name: %s\n' \
         "$(magpie_sys_string)" "$(uname -m)" "${MAGPIE_HANDLE:-unknown}"
+      if [ -n "${MAGPIE_SDK_PIN_DONE:-}" ]; then
+        if [ -n "${MAGPIE_SDK_PIN:-}" ]; then
+          printf 'sdk pin: adopted %s\n' "$MAGPIE_SDK_PIN"
+        elif [ -n "${MAGPIE_SDK_PIN_NOLINK:-}" ]; then
+          printf 'sdk pin: no installed SDK links - continuing unpinned\n'
+        else
+          printf 'sdk pin: default toolchain links\n'
+        fi
+      fi
       if [ -n "$results" ]; then
         printf 'CHECK RESULTS:\n'
         printf '%s\n' "$results"
       else
         printf 'FAILED STEP%s: %s | %s\n' \
           "$repro" "$step" "$(tail -n 1 "$logfile" 2>/dev/null)"
+      fi
+      if [ -n "$renvlog" ]; then
+        printf -- '--- last 12 run renv log lines ---\n'
+        tail -n 12 "$renvlog" 2>/dev/null
       fi
       printf -- '--- last 25 log lines ---\n'
       tail -n 25 "$logfile" 2>/dev/null
@@ -2339,6 +2360,9 @@ magpie_mac_pin_sdk() {
     fi
   done
   rm -rf "$probedir"
+  # Remembered for the FAIL post: "nothing links, unpinned" must never
+  # print as "default toolchain links" - the opposite reading.
+  MAGPIE_SDK_PIN_NOLINK=1
   magpie_log "macOS SDK pin: no installed SDK links - continuing unpinned; the run will fail the same way, the probe tail above says why"
   return 0
 }
@@ -2559,18 +2583,55 @@ magpie_fullrel() {
   fi
 }
 
-# Newest complete run folder under output/ ("" if none). Folder names
-# are default_<timestamp> (cfg$results_folder), so lexical = newest last.
-magpie_latest_full_run() {
+# Run folders under output/, newest first ("" if none). Folder names
+# are default_<timestamp> (cfg$results_folder), so lexical = time order,
+# and they match a fixed pattern: no spaces, nothing to re-glob.
+magpie_run_folders() {
   out="$HOME/magpie/output"
   if [ ! -d "$out" ]; then
     return 0
   fi
-  # Run folder names are fixed pattern, no spaces (see grep).
-  # shellcheck disable=SC2010,SC2045,SC2046
-  for name in $(ls -1 "$out" 2>/dev/null | grep -E \
-    '^default_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}\.[0-9]{2}\.[0-9]{2}$' | sort -r); do
-    if magpie_full_run_complete "$out/$name"; then
+  # shellcheck disable=SC2010
+  ls -1 "$out" 2>/dev/null | grep -E \
+    '^default_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}\.[0-9]{2}\.[0-9]{2}$' | sort -r
+}
+
+# Newest run folder, complete or not - the one a FAILED run leaves
+# behind (magpie_latest_full_run only answers COMPLETE folders, and a run
+# that died in its renv has none).
+magpie_latest_run_any() {
+  magpie_run_folders | head -n 1
+}
+
+# That folder's run renv log ("" if none). The install detail lives ONLY
+# here: the console carries renv's summary line, while the tar-level
+# error that explains a damaged download stays in this file (I17).
+magpie_run_renv_log() {
+  name=$(magpie_latest_run_any)
+  if [ -n "$name" ] && [ -f "$HOME/magpie/output/$name/log_renv.txt" ]; then
+    printf '%s\n' "$HOME/magpie/output/$name/log_renv.txt"
+  fi
+}
+
+# Did THIS attempt die on a damaged download? $1 = newest run folder
+# BEFORE the attempt: only a folder the attempt itself created opens
+# this branch, or one old run's log would reopen it on every later
+# failure. Only the run renv log holds the signature - the console shows
+# renv's summary line, never the tar error.
+magpie_run_renv_damaged() {
+  name=$(magpie_latest_run_any)
+  if [ -z "$name" ] || [ "$name" = "$1" ]; then
+    return 1
+  fi
+  grep -qE 'truncated gzip input|error decompressing archive' \
+    "$HOME/magpie/output/$name/log_renv.txt" 2>/dev/null
+}
+
+# Newest complete run folder under output/ ("" if none).
+magpie_latest_full_run() {
+  # shellcheck disable=SC2046
+  for name in $(magpie_run_folders); do
+    if magpie_full_run_complete "$HOME/magpie/output/$name"; then
       printf '%s\n' "$name"
       return 0
     fi
@@ -2683,15 +2744,94 @@ magpie_clear_install_locks() {
   return 0
 }
 
-# Readiness gate: $1 = PATH for the sandboxed child. Stale install
-# locks first (they would block probe and repair alike); then probe;
-# on failure exactly ONE hydrate repair, then re-probe. The hydrate
-# can take tens of minutes, so it is announced - never a silent long
-# wait. Non-zero = library not ready; the caller owns the verdict.
-# Never more than one repair per gate call.
+# A cut download leaves a truncated archive in the renv cache, and renv
+# reuses it forever: its parallel downloader counts a transfer as good
+# once the file exists and is non-empty (the archive-validity check
+# exists only in its sequential path), so nothing downstream ever looks
+# inside the file. Every later install from that entry then dies on
+# "truncated gzip input" - on a machine that did nothing wrong except
+# have a weak link (I17, real case: callr and bslib after 50 minutes of
+# downloads). Verify every cached archive with the same tar renv itself
+# extracts with, and drop the damaged ones, so the next attempt simply
+# downloads them again. Parent-side, the two renv cache roots only
+# (RENV_PATHS_CACHE plus the macOS R user cache), paths straight from
+# find -print0 into read -d '' so no name can split a delete. Capped: an
+# incident damages a handful of entries, and emptying a cache would
+# force a full re-download over the very link that caused it. The check
+# runs only after tar has read a control archive it wrote itself - a
+# missing or broken tar must never empty a cache. Parallel downloads
+# stay: this prevents, and the run step's one sanctioned retry (6.10)
+# recovers from damage a run causes itself. Never fails: returns 0.
+magpie_sweep_damaged_downloads() {
+  ctldir=$(mktemp -d 2>/dev/null) || return 0
+  printf 'x\n' > "$ctldir/marker"
+  if ! tar czf "$ctldir/ctl.tgz" -C "$ctldir" marker 2>/dev/null \
+  || ! tar tzf "$ctldir/ctl.tgz" >/dev/null 2>&1; then
+    rm -rf "$ctldir"
+    magpie_log "damaged-package sweep skipped: tar cannot read a control archive"
+    return 0
+  fi
+  rm -rf "$ctldir"
+  set --
+  for root in "$RENV_PATHS_CACHE" "$HOME/Library/Caches/org.R-project.R/R/renv"; do
+    if [ -d "$root" ]; then
+      set -- "$@" "$root"
+    fi
+  done
+  if [ "$#" -eq 0 ]; then
+    return 0
+  fi
+  cleared=$(find "$@" -type f \( -name '*.tgz' -o -name '*.tar.gz' \) -print0 2>/dev/null \
+    | {
+      swept=0
+      capped=0
+      while IFS= read -r -d '' pkg; do
+        if [ "$swept" -ge 50 ]; then
+          capped=1
+          break
+        fi
+        if tar tzf "$pkg" >/dev/null 2>&1; then
+          continue
+        fi
+        if rm -f -- "$pkg"; then
+          printf '%s\n' "$pkg"
+          swept=$((swept + 1))
+        fi
+      done
+      if [ "$capped" = 1 ]; then
+        printf '%s\n' MAGPIE-SWEEP-CAPPED
+      fi
+    })
+  if [ -z "$cleared" ]; then
+    return 0
+  fi
+  if printf '%s\n' "$cleared" | grep -q '^MAGPIE-SWEEP-CAPPED$'; then
+    magpie_log "damaged-package sweep stopped at its 50 file cap"
+  fi
+  files=$(printf '%s\n' "$cleared" | grep -v '^MAGPIE-SWEEP-CAPPED$')
+  if [ -n "$files" ]; then
+    n=$(printf '%s\n' "$files" | awk 'END {print NR}')
+    filelist=$(printf '%s\n' "$files" | tr '\n' ' ')
+    magpie_log "cleared $n damaged package download(s): $filelist"
+    magpie_say "damaged package downloads were cleared - they get downloaded again"
+  fi
+  return 0
+}
+
+# Readiness gate: $1 = PATH for the sandboxed child. Stale install locks
+# first (they would block probe and repair alike). The announce covers
+# the tar scan below too: unlike the lock sweep, that scan grows with
+# the cache, so it must never run before "just wait". Then damaged
+# cached downloads (they block every install until gone, and the hydrate
+# below is itself a download), then probe; on failure exactly ONE
+# hydrate repair, then re-probe. The hydrate can take tens of minutes,
+# so it is announced - never a silent long wait. Non-zero = library not
+# ready; the caller owns the verdict. Never more than one repair per
+# gate call.
 magpie_r_library_ready() {
   magpie_clear_install_locks
   magpie_say_progress "R packages" "about 10-30 min, just wait"
+  magpie_sweep_damaged_downloads
   if magpie_probe_r_library "$1"; then
     return 0
   fi
@@ -2726,16 +2866,19 @@ magpie_run_path() {
 # One full default run inside the course sandbox. Before it: the
 # readiness gate, so the hour is only announced over a library proven
 # to load. start.R swallows run errors, so a NEW complete run folder
-# decides, not the exit code - with TWO sanctioned signatures that
+# decides, not the exit code - with THREE sanctioned signatures that
 # earn exactly one retry each: "Please restart R" (the piped y let
 # the update stop a loaded namespace AFTER the renv writes landed,
-# spec 6.10) and the loadNamespace/getLine crash frame (the run broke
+# spec 6.10), the loadNamespace/getLine crash frame (the run broke
 # a library the gate had just proven - the gate runs once more before
-# that retry). Any other non-zero exit is a real failure -> straight
+# that retry), and a damaged package download named in THIS attempt's
+# run renv log (I17: the cache entry is cleared, then the retry
+# re-downloads it). Any other non-zero exit is a real failure -> straight
 # to the verdict, no second pass. The child output streams through
 # tee into a work-dir child log (still exactly once in the run log,
 # nothing on screen), so the signatures are greppable without
-# log-offset arithmetic.
+# log-offset arithmetic. The renv signature is the exception: it never
+# reaches the console, so that branch reads the run folder's log instead.
 magpie_step_full_run() {
   marker="$MAGPIE_SETUP_DIR/.setup-fullrun-ok"
   if [ -n "${MAGPIE_SOLVE_UNTESTED:-}" ]; then
@@ -2774,6 +2917,7 @@ magpie_step_full_run() {
   magpie_say "[$(magpie_now)] - full magpie run, about an hour, keep the laptop plugged in and awake"
   magpie_report "setup: full run start"
   before=$(magpie_latest_full_run)
+  beforeany=$(magpie_latest_run_any)
   childlog="$MAGPIE_SETUP_DIR/.setup-fullrun-child.log"
   magpie_full_run_body "$runpath" 2>&1 | tee "$childlog"
   rc=${PIPESTATUS[0]}
@@ -2793,6 +2937,14 @@ magpie_step_full_run() {
     if ! magpie_r_library_ready "$runpath"; then
       magpie_fail "course R feed unreachable / R library incomplete - tell the TA"
     fi
+    magpie_full_run_body "$runpath" 2>&1 | tee "$childlog"
+    rc=${PIPESTATUS[0]}
+  elif [ "$rc" -ne 0 ] && magpie_run_renv_damaged "$beforeany"; then
+    # I17: renv accepted a truncated archive. The cache entry never
+    # heals by itself, so clearing it is the only repair that can work;
+    # the retry re-downloads exactly what was damaged.
+    magpie_sweep_damaged_downloads
+    magpie_log "full run: damaged package download in the renv cache - cleared, one retry"
     magpie_full_run_body "$runpath" 2>&1 | tee "$childlog"
     rc=${PIPESTATUS[0]}
   fi
