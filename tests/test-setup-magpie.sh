@@ -830,6 +830,7 @@ _magpie_env_lock() {
   unset MAGPIE_SANDBOX_CHILD HU_API_KEY
   unset MAGPIE_LIC_MISSING MAGPIE_PKG_GDIR MAGPIE_REPORT_SEQ
   unset MAGPIE_SETUP_VERSION MAGPIE_FAIL_POSTED MAGPIE_HANDLE
+  unset MAGPIE_REPORT_FILE
   unset MAGPIE_DISK_WARN_GB MAGPIE_DISK_ABORT_GB
   unset MAGPIE_GFORTRAN_DIR MAGPIE_GFORTRAN_DIR_NEW
   unset MAGPIE_GAMS_FRAMEWORK_DIR MAGPIE_TOOLCHAIN_DIRS
@@ -1055,6 +1056,31 @@ else
 fi
 
 # ============================================================
+sec "dated artifact copy"
+# ============================================================
+# Distribution artifact (AGENTS.md): exactly one git-tracked
+# setup-magpie-<Mmm><DD>.sh at the repo root, mirroring the script
+# byte-for-byte. The hyphen keeps the glob off setup-magpie.sh itself.
+artifact=""
+artifact_n=0
+for artifact_f in "$HERE"/../setup-magpie-*.sh; do
+  if [ -e "$artifact_f" ]; then
+    artifact_n=$((artifact_n + 1))
+    artifact="$artifact_f"
+  fi
+done
+if [ "$artifact_n" = "1" ]; then
+  ok "exactly one dated artifact copy (count $artifact_n: $(basename "$artifact"))"
+  if cmp -s "$SCRIPT" "$artifact"; then
+    ok "artifact copy byte-identical to setup-magpie.sh"
+  else
+    no "artifact copy byte-identical to setup-magpie.sh"
+  fi
+else
+  no "exactly one dated artifact copy (count $artifact_n)"
+fi
+
+# ============================================================
 sec "feed target guard"
 # ============================================================
 # The end anchor doubles as the fill-in guard: the committed line is
@@ -1239,10 +1265,14 @@ exec bash "$ENV/magpie.sh"
 EOS
 chmod 755 "$STATE/pass2.sh"
 FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_failed teststep' \
-  run_fn "MAGPIE_SELF=$STATE/pass2.sh"
+  run_fn "MAGPIE_SELF=$STATE/pass2.sh" "MAGPIE_REPORT_FILE=setup-magpie-Dec02.sh"
 ret_is "pass 2 in a fresh process completes setup" 0
 grep_ok "auto retry heads-up" "$STATE/screen.txt" "retrying automatically"
 grep_ok "run finished fed" "$STATE/feed.log" "run finished"
+# Propagation through the re-exec: pass2.sh starts a fresh bash whose $0
+# is the template copy, so the inherited name can only travel in env.
+grep_ok "pass-2 re-exec keeps the inherited file name" "$STATE/feed.log" \
+  "setup: run finished | file=setup-magpie-Dec02.sh$"
 # The same step failing in both passes (the real pass-2 shape: the pass-1
 # step name arrives through the environment).
 new_env
@@ -1378,7 +1408,7 @@ put_nono
 FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
 MAGPIE_SELF=/bin/true
 magpie_take_lock; magpie_sudo_warm; magpie_stop_keepalive; magpie_sandbox_gate' \
-  run_fn STUB_SUDO_N_OK=0
+  run_fn STUB_SUDO_N_OK=0 MAGPIE_REPORT_FILE=setup-magpie-Dec02.sh
 ret_is "gate ran after sudo prompt" 0
 grep_ok "keep-alive dead at gate instant" "$STATE/keepalive_at_gate.txt" "dead"
 nofile_ok "keepalive pidfile gone" "$FAKE_HOME/setup-magpie/.keepalive.pid"
@@ -1388,6 +1418,8 @@ grep_ok "gate args: check-only child" "$STATE/nono.log" "--check-only"
 grep_ok "gate args: env switch" "$STATE/nono.log" "MAGPIE_CHECK_ONLY=1"
 grep_ok "gate args: madrat mainfolder passed" "$STATE/nono.log" "MADRAT_MAINFOLDER="
 grep_ok "gate args: renv cache passed" "$STATE/nono.log" "RENV_PATHS_CACHE="
+grep_ok "gate args: report file name passed" "$STATE/nono.log" \
+  "MAGPIE_REPORT_FILE=setup-magpie-Dec02.sh"
 # The cached sudo credential is dropped with the refresher (no warm
 # sudo may exist while sandboxed children run).
 grep_ok "sudo cooled before the gate" "$STATE/sudo.log" "sudo -k"
@@ -3220,11 +3252,14 @@ new_env
 make_tools
 put_nono
 mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
-FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' run_fn
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn MAGPIE_REPORT_FILE=setup-magpie-Dec02.sh
 ret_is "full run completes" 0
 grep_ok "sandbox run via profile" "$STATE/nono.log" "run --profile magpie-profile --allow-cwd -- env"
 grep_ok "madrat mainfolder passed" "$STATE/nono.log" "MADRAT_MAINFOLDER="
 grep_ok "renv cache passed" "$STATE/nono.log" "RENV_PATHS_CACHE="
+grep_ok "report file name passed" "$STATE/nono.log" \
+  "MAGPIE_REPORT_FILE=setup-magpie-Dec02.sh"
 grep_ok "PATH passed" "$STATE/nono.log" "PATH="
 grep_ok "bash -c payload" "$STATE/nono.log" "bash -c"
 grep_ok "default run script selected" "$STATE/nono.log" "runscripts=default.R submit=direct"
@@ -3998,6 +4033,49 @@ if [ "$bodybytes" -le 3300 ]; then
 else
   no "post stays inside the upload budget ($bodybytes bytes)"
 fi
+# The budget must hold with a max-length (40 B) file name too: the
+# report caps its own text at 3200 B so header + text + file= fit.
+new_env
+mkdir -p "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00" \
+    "$FAKE_HOME/setup-magpie"
+printf 'renv line\n' > "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00/log_renv.txt"
+awk 'BEGIN { for (i = 1; i <= 300; i++) { s = sprintf("filler%03d ", i)
+  for (j = 1; j <= 20; j++) { s = s "xxxxxxxxxxxxxxxxxxxx" }
+  print s } }' > "$FAKE_HOME/setup-magpie/setup-log.txt"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_fail "full magpie run"' \
+  run_fn "MAGPIE_REPORT_FILE=$(printf 'x%.0s' {1..40})"
+ret_is "fail with a max-length name exits 1" 1
+grep_ok "max-length name rides the capped post" "$STATE/feed.log" \
+  "file=$(printf 'x%.0s' {1..40})$"
+bodybytes=$(wc -c < "$STATE/feed.log" | tr -d ' ')
+if [ "$bodybytes" -le 3300 ]; then
+  ok "post with a max-length name fits the budget ($bodybytes bytes)"
+else
+  no "post with a max-length name fits the budget ($bodybytes bytes)"
+fi
+# The cap sits BEHIND the sanitizer, not in front of it: a 2999 B body
+# of host tokens grows to ~4999 B through the HOST replacement, and
+# only sanitize-then-cut keeps the wire inside the budget.
+new_env
+cat > "$FAKE_BIN/uname" <<'EOS'
+#!/bin/sh
+case "${1:-}" in
+  -s) echo Linux ;;
+  -m) echo x86_64 ;;
+  *) echo ab ;;
+esac
+EOS
+chmod 755 "$FAKE_BIN/uname"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "$(printf "ab %.0s" {1..1000})"' run_fn
+grep_ok "host tokens grew into HOST tokens" "$STATE/feed.log" "HOST HOST"
+bodybytes=$(wc -c < "$STATE/feed.log" | tr -d ' ')
+if [ "$bodybytes" -le 3300 ]; then
+  ok "body grown by sanitize stays capped ($bodybytes bytes)"
+else
+  no "body grown by sanitize stays capped ($bodybytes bytes)"
+fi
+grep_no "grown body tail never posted" "$STATE/feed.log" \
+  "$(printf 'HOST %.0s' {1..700})"
 # The post line must mirror the probe's real decision - all three of
 # them (wired through magpie_mac_pin_sdk, not hand-set): claiming
 # "default toolchain links" on a machine where nothing links would be
@@ -4750,6 +4828,9 @@ grep_no "no ## banner on a green run" "$S" "##"
 grep_no "old rerun-setup hint gone" "$S" "rerun this setup file"
 # feed protocol
 grep_ok "feed start" "$STATE/feed.log" "setup: start"
+# The invoked artifact name rides every post (entry captures it from $0).
+grep_ok "feed posts carry the invoked artifact name" "$STATE/feed.log" \
+  "| file=magpie_lic.sh$"
 # masked hash (--script-hash): fill-ins excluded, so the header carries
 # the build's one hash - same as the repo copy and every filled variant.
 WANTV=$(script_hash "$E2E_SCRIPT")
@@ -5063,6 +5144,30 @@ grep_ok "real name replaced" "$STATE/feed.log" "signed T1 on"
 grep_ok "host and host base replaced" "$STATE/feed.log" "on HOST and HOST today"
 grep_no "no testhost in feed" "$STATE/feed.log" "testhost"
 grep_no "no real name in feed" "$STATE/feed.log" "Testy"
+# Same token-boundary rule on the file= field: a real-name token inside
+# the download name is replaced when standalone, kept when glued to
+# '-' or '.' - the rule's two sides, proven.
+new_env
+cat > "$FAKE_BIN/uname" <<'EOS'
+#!/bin/sh
+case "${1:-}" in
+  -s) echo Linux ;;
+  -m) echo x86_64 ;;
+  *) echo testhost.local ;;
+esac
+EOS
+cat > "$FAKE_BIN/getent" <<'EOS'
+#!/bin/sh
+echo "testuser:x:1000:1000:Testy Tester:/home/testuser:/bin/sh"
+EOS
+chmod 755 "$FAKE_BIN/uname" "$FAKE_BIN/getent"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1
+MAGPIE_REPORT_FILE="magpie (Testy Tester) run.sh"; magpie_report "post one"
+MAGPIE_REPORT_FILE="Testy Tester-x.sh"; magpie_report "post two"' run_fn
+grep_ok "standalone real-name token in the name replaced" "$STATE/feed.log" \
+  "| file=magpie (T1) run.sh$"
+grep_ok "glued real-name token in the name kept" "$STATE/feed.log" \
+  "| file=Testy Tester-x.sh$"
 # Token boundaries: the username inside a longer word survives, the
 # username as its own token (also before "/") is replaced.
 new_env
@@ -5086,6 +5191,59 @@ new_env
 FN_BODY='MAGPIE_OS=linux; magpie_report "user=$(id -un)"' run_fn
 grep_ok "header falls back to unknown" "$STATE/feed.log" "^unknown | "
 grep_ok "user falls back to unknown" "$STATE/feed.log" "user=unknown"
+# Trailing file= field: the name the script was invoked as identifies the
+# download artifact even when the build hash matches no commit.
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "setup: start"' \
+  run_fn MAGPIE_REPORT_FILE=setup-magpie-Dec02.sh
+grep_ok "report ends with the file field" "$STATE/feed.log" \
+  "| setup: start | file=setup-magpie-Dec02.sh$"
+# Defensive shape: '|' and control characters never reach the post.
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "setup: start"' \
+  run_fn "MAGPIE_REPORT_FILE=$(printf 'we|ird\tx\ny.sh')"
+grep_ok "file field neutralizes pipes and control chars" "$STATE/feed.log" \
+  "file=weirdxy.sh$"
+grep_no "raw pipe never posted" "$STATE/feed.log" "file=we|ird"
+# Length cap: 50 characters in, the first 40 out.
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "setup: start"' \
+  run_fn "MAGPIE_REPORT_FILE=$(printf 'a%.0s' {1..50}).sh"
+grep_ok "file field capped at 40 bytes" "$STATE/feed.log" \
+  "file=$(printf 'a%.0s' {1..40})$"
+grep_no "cap tail never posted" "$STATE/feed.log" \
+  "file=$(printf 'a%.0s' {1..41})"
+# The cap counts BYTES even in a UTF-8 locale (students run one): the
+# function's own LC_ALL=C cut is what guarantees that, not the host.
+if locale -a | grep -qiE '^c\.utf-?8$'; then
+  new_env
+  FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "setup: start"' \
+    run_fn "MAGPIE_REPORT_FILE=$(printf 'é%.0s' {1..30})" LC_ALL=C.UTF-8
+  grep_ok "file cap cuts bytes, not characters" "$STATE/feed.log" \
+    "file=$(printf 'é%.0s' {1..20})$"
+else
+  echo "  (C.UTF-8 locale not found - skipped)"
+fi
+# A name that sanitizes to nothing (only a pipe) still says unknown.
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "setup: start"' \
+  run_fn "MAGPIE_REPORT_FILE=|"
+grep_ok "a name sanitizing to empty says unknown" "$STATE/feed.log" \
+  "| file=unknown$"
+# A value that arrives through the environment as a full path is still
+# basenamed at use: the directory part (Windows user folder) never rides.
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "setup: start"' \
+  run_fn "MAGPIE_REPORT_FILE=/mnt/c/Users/lena/setup-magpie.sh"
+grep_ok "a path value posts only its basename" "$STATE/feed.log" \
+  "| file=setup-magpie.sh$"
+grep_no "path directory part never posted" "$STATE/feed.log" "/mnt/c"
+# Fallback: no variable in the environment -> the invoked file's name
+# (the sourced scenario runs under this harness script).
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "setup: start"' run_fn
+grep_ok "report name falls back to the invoked file" "$STATE/feed.log" \
+  "file=test-setup-magpie.sh$"
 
 # Combined FAIL post: block content in the feed, cap cuts deep tail.
 new_env

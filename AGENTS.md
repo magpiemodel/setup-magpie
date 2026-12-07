@@ -71,6 +71,8 @@ On Linux, silence it by unpacking the static GitHub-release binary to
   converged review-fix loop (next section), which closes itself with a
   commit.
 
+- **Dated artifact copy:** a second git-tracked copy `setup-magpie-<Mmm><DD>.sh` (e.g. `setup-magpie-Dec07.sh`) always mirrors `setup-magpie.sh` byte-for-byte and carries the date of the last change. Whenever you touch `setup-magpie.sh`, in the same commit `git mv` the copy to the new date and overwrite it with the current content. Never rename `setup-magpie.sh` itself. The test suite asserts identity.
+
 ## Review-fix loop
 
 - Follow the `review-fix-loop` skill (orchestrator is pure, fresh

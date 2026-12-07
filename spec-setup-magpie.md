@@ -605,7 +605,8 @@ keep-alive is stopped, the gate reruns the checks inside the sandbox:
 nono run --profile magpie-profile --allow-cwd -- env MAGPIE_CHECK_ONLY=1 \
   [MAGPIE_NO_COURSE_LICENCE=1] [SDKROOT=<pinned SDK>] PATH=<texbin>:$PATH \
   MADRAT_MAINFOLDER=... \
-  RENV_PATHS_CACHE=... bash <thisfile> --check-only
+  RENV_PATHS_CACHE=... MAGPIE_REPORT_FILE=<original file name> \
+  bash <thisfile> --check-only
 ```
 
 The bracketed words appear only when active: licence-free mode (2)
@@ -613,6 +614,10 @@ spells its declaration and the SDK pin (6.9) spells `SDKROOT` the way
 PATH and the cache folders are, so the child's state is visible in the
 call - a demo licence can never FAIL the gate on a declared
 licence-free machine, while a student's gate call stays byte-identical.
+The env list also spells `MAGPIE_REPORT_FILE` (9): the child's own
+"sandbox check result" post must carry the same trailing `file=` field
+as the parent's posts, and after a 9P relocation the child's `$0`
+would name only the relocated copy (always named `setup-magpie.sh`).
 `--allow-cwd` silences nono's interactive "Share cwd read+write?" prompt
 (the gate's cwd is `~/magpie`; without the flag students would have to
 answer, and the full run's piped answers would hit that prompt instead
@@ -784,7 +789,8 @@ wrapped in `caffeinate -is`; one sanctioned fresh-R retry below):
 ```
 (cd ~/magpie && nono run --profile magpie-profile --allow-cwd -- \
   env MADRAT_MAINFOLDER=... RENV_PATHS_CACHE=... \
-      PATH=<gamsdir>:<texbin>:$PATH [SDKROOT=<pinned SDK>] \
+      PATH=<gamsdir>:<texbin>:$PATH MAGPIE_REPORT_FILE=<original file name> \
+      [SDKROOT=<pinned SDK>] \
   bash -c 'cd "$HOME/magpie" && \
            Rscript start.R runscripts=default.R submit=direct')
 ```
@@ -795,7 +801,10 @@ free gate call, so the run and the gate can never disagree about where
 gams and tex live. The bracketed `SDKROOT` word appears only when the
 SDK pin (6.9) adopted an SDK - both `nono run` call sites spell it the
 same way, from the same `MAGPIE_SDK_PIN` (children get an explicit
-env list, so the parent's export alone would not reach them). The macOS `caffeinate -is` wrap is applied by the
+env list, so the parent's export alone would not reach them); the
+entry-captured `MAGPIE_REPORT_FILE` (9) rides both env lists for the
+same reason, so a post made inside a sandbox still names the original
+download. The macOS `caffeinate -is` wrap is applied by the
 helper FUNCTION `magpie_caff` (`caffeinate -is "$@"` there, plain
 `"$@"` elsewhere) - never by a word-split string prefix. Splitting
 depends on IFS, and a real host can hold none at gate time: mac-bench
@@ -1120,12 +1129,18 @@ default); a refused or unreachable upload is silent (`curl -s`,
 `|| true`), so the course endpoint can die mid-run without costing a
 student their setup.
 
-Every post: `<handle> | <OS> <arch> | v<hash> | <text>` (text may be
-multi-line) is written to a `mktemp` file and sent with `curl -m 5 -T
+Every post: `<handle> | <OS> <arch> | v<hash> | <text> | file=<name>`
+(text may be multi-line, so the `file=` field sits at the post's end;
+it is TRAILING - fields 1-4 keep their exact positions because external
+parsers key on them) is written to a `mktemp` file and sent with `curl -m 5 -T
 <file>` - a PUT with a real `Content-Length`, one file per post named
 `<handle>-<YYYYMMDD>-<HHMMSS>-<pid>-<n>.log`. The counter matters: PUT
 overwrites on the target, so two posts in one second must not share a
-name. Never fails the caller. `v<hash>` = first 12 sha256 hex of this
+name. Never fails the caller. The body is sanitized at this choke
+point and only then capped at 3200 B - the cap sits BEHIND the
+sanitizer, because a PII replacement can lengthen the body - and the
+header and the trailing `file=` field ride on top of it, so one post
+stays inside the 3300 B upload budget the harness guards. `v<hash>` = first 12 sha256 hex of this
 file with the two teacher fill-ins MASKED (`magpie_setup_version`):
 the `STATUS_URL=` line becomes a constant and the `COURSE_GAMSLICE`
 heredoc body is dropped, markers kept - so every filled copy of one
@@ -1137,7 +1152,30 @@ shasum/sha256sum, "unknown" if the tools are missing). Unknown hash =
 truncated or edited download: anything outside the fill-ins changes the
 hash, and a licence truncated inside the heredoc loses its closing
 marker - the mask then swallows the file tail, so truncation there is
-detected too. Every body passes `magpie_sanitize`
+detected too. `file=<name>` names the artifact the run came from - the
+information a hash cannot give when no commit matches: `<name>` = the
+basename of the script as ORIGINALLY invoked, captured at entry into
+the exported `MAGPIE_REPORT_FILE` before any 9P relocation (a
+relocation names its copy `setup-magpie.sh`, so after one no child's
+`$0` holds the invoked name anymore). The pass-2 re-exec inherits the export; the gate
+child and the sandboxed run/probe get it spelled into their explicit
+env list like `SDKROOT` (6.7, 6.10 - children get an explicit env list,
+so the parent's export alone would not reach them). Report use is
+normalized: re-basenamed at use (a value that arrives through the
+environment may be a full path), `|` and control characters stripped,
+40-byte cap under
+`LC_ALL=C` `cut` (plain `cut -c` counts characters in a UTF-8 locale -
+measured with GNU - so a 40-character multibyte name could ride in with
+over 100 bytes; forcing C makes the cap bytes everywhere) - so the
+field can never split or replace a post line; an unset variable falls
+back to the basename of `$0`, an empty result says `unknown`. Being a
+basename it holds no directory part (a `/mnt/c/Users/<name>` path never
+reaches the feed), and it rides the same sanitizer as every other
+byte - a username inside the download name gets the same token-boundary
+replacement as everywhere else: only standalone tokens become the code
+name, a token glued to a `-` or `.` stays (a `lena-magpie.sh` download
+keeps `lena` - the harness proves both sides).
+Every body passes `magpie_sanitize`
 (one PII choke point inside `magpie_report`): $HOME -> `~`, hostname
 -> `HOST`, the hostname minus its `.local` suffix -> `HOST`, the
 account's real name (`magpie_realname`, when at least 3 characters) ->
@@ -1296,6 +1334,10 @@ file, differs from the raw file hash, an edit outside the fill-ins
 changes the hash, the flag itself touches no state); feed
 v2: sanitizer (home/host/host-base/real-name/user, token
 boundaries, `unknown` fallback without a handle),
+trailing `file=` field (invoked artifact name: `|` and control
+characters neutralized, 40-byte cap, `$0` fallback when unset,
+inherited through the pass-2 re-exec, spelled into the gate and
+sandboxed-run env lists, proven on the day-one E2E feed),
 `-s -o /dev/null` proven (stub response/progress noise never reaches
 the log), failing upload never fails the caller, mktemp failure
 silent, failing uploads ignored, `STATUS_URL=""`

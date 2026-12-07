@@ -361,21 +361,43 @@ magpie_feed_on() {
   [ -n "$STATUS_URL" ] && command -v curl >/dev/null 2>&1
 }
 
+# The script name for the report's file= field: neutralized (no '|', no
+# control characters, no newlines) and capped, so it can never split or
+# replace a post line. Unset variable falls back to the invoked file.
+magpie_report_name() {
+  name=${MAGPIE_REPORT_FILE:-}
+  if [ -z "$name" ]; then
+    name=$(basename -- "$0")
+  fi
+  # Basename again: a value arriving through the environment may be a
+  # full path, and the field must never carry a directory part.
+  name=$(basename -- "$name")
+  # LC_ALL=C: cut -c counts bytes, not characters (a UTF-8 locale on
+  # macOS or Linux would cap at 40 characters = up to 160 bytes).
+  clean=$(printf '%s' "$name" | tr -d '|[:cntrl:]' | LC_ALL=C cut -c1-40)
+  printf '%s\n' "${clean:-unknown}"
+}
+
 # magpie_report "<text>": one upload into the feed folder, text may be
-# multi-line. Header: "<handle> | <OS arch> | v<file hash> | <text>".
-# Bodies stay under ~3.2 KB (the failure-post cap). Never fails the
-# caller. -T sends PUT with a real Content-Length. The name holds date,
-# time, pid and a per-run counter, so a PUT can never replace an earlier
-# post (PUT overwrites on the WebDAV target).
+# multi-line. Header: "<handle> | <OS arch> | v<file hash> | <text> |
+# file=<script name>"; the file field trails because parsers key 1-4.
+# The body is sanitized here and only then capped to 3200 B (the cap
+# sits behind the sanitizer: replacements can lengthen the body); the
+# header and the file field ride on top, so the whole post stays inside
+# the upload budget. Never fails the caller. -T sends PUT with a real
+# Content-Length. The upload name holds date, time, pid and a per-run
+# counter, so a PUT can never replace an earlier post (PUT overwrites
+# on the WebDAV target).
 magpie_report() {
   if ! magpie_feed_on; then
     return 0
   fi
   post_file=$(mktemp 2>/dev/null) || return 0
   MAGPIE_REPORT_SEQ=$((${MAGPIE_REPORT_SEQ:-0} + 1))
-  printf '%s | %s %s | v%s | %s' "${MAGPIE_HANDLE:-unknown}" \
-    "$(uname -s)" "$(uname -m)" "${MAGPIE_SETUP_VERSION:-unknown}" "$1" \
-    | magpie_sanitize > "$post_file"
+  text=$(printf '%s' "$1" | magpie_sanitize | head -c 3200)
+  printf '%s | %s %s | v%s | %s | file=%s' "${MAGPIE_HANDLE:-unknown}" \
+    "$(uname -s)" "$(uname -m)" "${MAGPIE_SETUP_VERSION:-unknown}" "$text" \
+    "$(magpie_report_name)" | magpie_sanitize > "$post_file"
   curl -m 5 -s -o /dev/null -T "$post_file" \
     "$STATUS_URL/${MAGPIE_HANDLE:-unknown}-$(date +%Y%m%d-%H%M%S)-$$-$MAGPIE_REPORT_SEQ.log" || true
   rm -f "$post_file"
@@ -2555,6 +2577,7 @@ magpie_sandbox_gate() {
   ( cd "$HOME/magpie" && nono run --profile magpie-profile --allow-cwd -- \
     env MAGPIE_CHECK_ONLY=1 $licmode $sdkword "PATH=${texbin:+$texbin:}$PATH" \
     "MADRAT_MAINFOLDER=$MADRAT_MAINFOLDER" "RENV_PATHS_CACHE=$RENV_PATHS_CACHE" \
+    "MAGPIE_REPORT_FILE=${MAGPIE_REPORT_FILE:-}" \
     bash "$MAGPIE_SELF" --check-only ) \
     >> "$MAGPIE_SETUP_DIR/setup-log.txt" 2>&1
   rc=$?
@@ -2673,7 +2696,7 @@ magpie_sandboxed_run() {
   # shellcheck disable=SC2086  # $sdkword is empty or one assignment, never a list.
   printf '%s\n' "$MAGPIE_FULL_RUN_ANSWERS" | ( cd "$HOME/magpie" && magpie_caff nono run --profile magpie-profile --allow-cwd -- \
     env "MADRAT_MAINFOLDER=$MADRAT_MAINFOLDER" "RENV_PATHS_CACHE=$RENV_PATHS_CACHE" \
-    "PATH=$1" $sdkword \
+    "PATH=$1" "MAGPIE_REPORT_FILE=${MAGPIE_REPORT_FILE:-}" $sdkword \
     bash -c "$2" )
 }
 
@@ -3140,6 +3163,15 @@ magpie_entry() {
     printf '%s\n' "$MAGPIE_SETUP_VERSION"
     exit 0
   fi
+  # Name the artifact this run came from, captured before the 9P
+  # relocation - its copy is always named setup-magpie.sh and would
+  # hide the invoked name. Exported: the pass-2 re-exec inherits it,
+  # the nono children get it spelled into their env lists; an
+  # inherited value is kept, not overwritten.
+  if [ -z "${MAGPIE_REPORT_FILE:-}" ]; then
+    MAGPIE_REPORT_FILE=$(basename -- "$0")
+  fi
+  export MAGPIE_REPORT_FILE
   MAGPIE_SELF=""
   if [ -f "$0" ]; then
     # shellcheck disable=SC1007  # CDPATH= applies to cd only, not an assignment.
