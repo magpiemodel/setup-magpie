@@ -1062,6 +1062,66 @@ grep_ok "curl policy: resumed fetches" "$SCRIPT" \
   "magpie_curl -C - -o"
 
 # ============================================================
+sec "course launch profile (magpie-profile selection)"
+# ============================================================
+# setup-magpie.sh places ~/.config/nono/profiles/magpie-profile.json.
+# The daily session must launch under it when it carries the course
+# marker; the bare pack covers machines that never ran the full setup.
+course_profile_home() {
+  mkdir -p "$FAKE_HOME/.config/nono/profiles"
+  printf '%s\n' '{"meta":{"name":"magpie-profile",' \
+    '"description":"MAgPIE course: opencode + GAMS + R + TinyTeX (setup v12)"}}' \
+    > "$FAKE_HOME/.config/nono/profiles/magpie-profile.json"
+}
+
+new_env
+FN_BODY='[ "$(magpie_launch_profile)" = "nolabs-ai/opencode" ]' run_fn
+ret_is "no course profile -> bare pack" 0
+new_env
+course_profile_home
+FN_BODY='[ "$(magpie_launch_profile)" = "magpie-profile" ]' run_fn
+ret_is "marked course profile -> magpie-profile" 0
+new_env
+mkdir -p "$FAKE_HOME/.config/nono/profiles"
+echo '{"meta":{"name":"magpie-profile"}}' \
+  > "$FAKE_HOME/.config/nono/profiles/magpie-profile.json"
+FN_BODY='[ "$(magpie_launch_profile)" = "nolabs-ai/opencode" ]' run_fn
+ret_is "foreign profile without marker -> bare pack" 0
+
+# Day-two machine (course profile in place): the fast-path launch AND
+# the setup-path smoke test both run under it.
+new_env
+make_installed
+course_profile_home
+run_e2e
+ret_is "day two exits 0" 0
+grep_ok "fast-path launch uses course profile" "$STATE/nono.log" \
+  "run --profile magpie-profile --allow-cwd -- opencode"
+grep_ok "launch line names the profile" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "launch profile: magpie-profile"
+run_e2e MAGPIE_FORCE_SETUP=1
+ret_is "day two setup path exits 0" 0
+grep_ok "smoke uses course profile" "$STATE/nono.log" \
+  "run --profile magpie-profile --allow-cwd --silent"
+
+# Quick-fail under the course profile: the launcher's repair cannot fix
+# that file (its builder lives in setup-magpie.sh), so the verdict must
+# name that cure - and never on a bare-pack machine.
+new_env
+make_installed
+course_profile_home
+run_e2e STUB_NONO_LAUNCH_FAILS=99
+ret_is "course-profile quick-fail blocks" 1
+grep_ok "verdict points at the newest setup" "$STATE/screen.txt" \
+  "download the newest setup-magpie"
+new_env
+make_installed
+run_e2e STUB_NONO_LAUNCH_FAILS=99
+ret_is "bare-pack quick-fail blocks" 1
+grep_no "no course remedy on bare pack" "$STATE/screen.txt" \
+  "newest setup-magpie"
+
+# ============================================================
 printf '\n========================================\n'
 printf 'PASS: %d   FAIL: %d\n' "$PASS_N" "$FAIL_N"
 [ "$FAIL_N" = 0 ] || exit 1

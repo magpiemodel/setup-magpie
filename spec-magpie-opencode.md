@@ -16,7 +16,11 @@ day after:
 
 Essential subset of `setup-magpie.sh` (the full course setup). Out of
 scope here (the course script keeps these): GAMS, licence, R, TinyTeX,
-pandoc, renv, sandbox self-check gate.
+pandoc, renv, sandbox self-check gate - and BUILDING the course profile.
+ADOPTING it is in scope: once `setup-magpie.sh` has placed its
+`magpie-profile` on the machine, every sandboxed start here (smoke test
+and session launch) runs under it, so daily sessions carry the GAMS +
+licence + R + cache grants (6.8).
 
 Works on macOS (Apple Silicon and Intel) and WSL Ubuntu. No Homebrew -
 Homebrew 5 refuses Intel Macs, which broke one student.
@@ -222,7 +226,8 @@ re-pull in 6.8):
 On success: one timestamped launch line appended to the log, then launch
 opencode as a child (6.11). No sudo, no network, no `nono profile list`
 call - the checks are only stat/PATH lookups, so the
-start is near-instant.
+start is near-instant. The launch profile (6.8) is resolved by one stat
+plus one small-file grep - same budget, no extra `nono` call.
 
 The marker is a shortcut, not a gate: if it exists but a check fails, the
 script falls through to the setup path and repairs the gap
@@ -401,6 +406,25 @@ header block (`NONO_PACK_VERSION`) like the binaries:
   override): it grants `~/.claude`, `~/.codex`, `~/.npm` read-write and
   reads the macOS login keychain. `~/.npm` is needed at runtime (npm
   installs for opencode providers/plugins).
+- **Launch-profile selection** (`magpie_launch_profile`): the profile
+  for the sandbox smoke test (6.10) AND the session launch (6.11) is
+  `magpie-profile` IFF `~/.config/nono/profiles/magpie-profile.json`
+  exists AND carries the course marker (grep
+  `"description".*"MAgPIE course"` - the same identity test
+  `setup-magpie.sh` uses to recognize its own generated copy; a
+  hand-made `magpie-profile.json` is not ours to launch). Otherwise the
+  pulled pack. Rationale: a student who ran `setup-magpie.sh` uses THIS
+  script as daily launcher, so the session sandbox must carry the course
+  grants (GAMS + licence readable, R visible, caches writable) - the
+  bare pack has none of them; a student who never ran it must still get
+  a working sandbox. Selection only - building stays in
+  `setup-magpie.sh` (its probes know GAMS/R/toolchains; copying the
+  builder here risks drift). No stale-schema check: the launcher would
+  have to duplicate `MAGPIE_PROFILE_SCHEMA` to know the current one, and
+  even a stale course profile is closer to course policy than the pack;
+  a DAMAGED course profile fails to boot the sandbox, and the `course`
+  hint (7.4) then names the cure. Cost: one stat + one small-file grep,
+  affordable inside the fast path (6.1).
 
 ### 6.9 magpie clone
 
@@ -428,6 +452,12 @@ header block (`NONO_PACK_VERSION`) like the binaries:
   the belt-and-braces line for leftovers the sweep could not remove,
   and it is pinned directly as a unit (clone run with every name
   present at once). A foreign file (any other name) still blocks.
+  This is the one place where the two scripts' shared guard block
+  reacts differently: the STOP here is deliberate. `setup-magpie.sh`
+  relocates such a folder to `~/magpie-<date>` and clones afresh (its
+  spec 6.8); this script only launches, so it never moves a student
+  folder out of the way - it names the problem and stops. Same rule for
+  a foreign origin.
 - Clone into a directory that still holds files (sweep-proof leftovers,
   repo content of a healed clone - plain `git clone` refuses
   non-empty). `magpie_clone_body` starts with `mkdir -p ~/magpie`: the
@@ -454,9 +484,13 @@ thing, inside the sandbox:
 
 ```
 cd ~/magpie
-nono run --profile nolabs-ai/opencode --allow-cwd --silent -- \
+nono run --profile <launch profile> --allow-cwd --silent -- \
   sh -c 'command -v opencode >/dev/null && test -r "$HOME/.config/opencode/opencode.json" && test -n "$HU_API_KEY"'
 ```
+
+`<launch profile>` is the 6.8 selection (`magpie-profile` when the
+course profile is in place, the pulled pack otherwise) - the smoke test
+proves the SAME policy the session will launch under.
 
 It checks, under the actual profile: nono boots the profile at all
 (WSL without Landlock and broken pulls die here), `opencode` is on the
@@ -467,7 +501,10 @@ writing the marker). No network, no HU call, about one second. Output
 goes to the log.
 
 Wrapped in the retry helper (7.2) and the pass rule (7.3); a reproducible
-failure names the step `sandbox smoke`. Only after it passes: write
+failure names the step `sandbox smoke`. When the resolved profile is
+`magpie-profile`, that failure carries the `course` hint (7.4) instead
+of the landlock one: the course file is the new variable and its cure
+lives in `setup-magpie.sh`, not in this script. Only after it passes: write
 `~/setup-magpie/.setup-finished` (timestamp + versions, content per 6.1).
 
 ### 6.11 Launch (both paths)
@@ -485,14 +522,16 @@ outcome:
    launch - `OK: setup complete - starting opencode in ~/magpie` - on
    BOTH paths: the fast path is otherwise silent until opencode's own
    UI appears, so a student cannot tell "ready" from "hanging".
-2. Launch with explicit fds: `nono run --profile nolabs-ai/opencode
+2. Launch with explicit fds: `nono run --profile <launch profile>
    --allow-cwd -- opencode >&4 2>&4` (stdin is already the real
    terminal; `main`'s own
    fd 1/2 stay the log - no fd restore is needed thanks to the scoped
-   redirect, 5). Remember the start time, `wait`. The child gets this
+   redirect, 5). `<launch profile>` = the 6.8 selection; log
+   `launch profile: <name>` first, so the log says which sandbox ran.
+   Remember the start time, `wait`. The child gets this
    run's environment (`PATH`, `HU_API_KEY`) and `~/magpie` as workdir
-   (the profile makes it read-write). Network is open in the pulled
-   profile, so the HU endpoint is reachable - verifiable only on HU
+   (the profile makes it read-write). Network is open in both profiles,
+   so the HU endpoint is reachable - verifiable only on HU
    network/VPN; check that `opencode models` lists `hu/llm3`.
 3. Append `launch: exit <code> after <secs>s` to the log.
 4. Exit 0, or run time at or above 15 s: normal session, done, exit 0.
@@ -505,7 +544,10 @@ outcome:
    no sudo is asked (6.2) - the repair is force-re-pull + config rewrite
    + smoke test; the smoke test (6.10) re-verifies; then launch again.
    - `MAGPIE_REPAIR=1` never re-repairs: a second quick-fail is proven
-     reproducible -> failure verdict, exit 1. `MAGPIE_PASS=2` means any setup
+     reproducible -> failure verdict, exit 1. When the launch profile is
+     `magpie-profile`, that verdict carries the `course` hint (7.4):
+     this repair only re-pulls the pack - it cannot fix the course
+     profile. `MAGPIE_PASS=2` means any setup
      failure inside the repair goes straight to its retries and the
      failure verdict - the script never runs a third pass.
    - Known false trigger: the student quits opencode within 15 s with a
@@ -588,6 +630,12 @@ The hint is a line of the verdict when it fits the failure:
 - Any download step failed: "Room Wi-Fi may need a browser login: open
   any website in your browser first, or use your phone hotspot, then
   run this file again."
+- A sandboxed start (6.10/6.11) failed while the launch profile is
+  `magpie-profile`: "The course sandbox settings come from
+  setup-magpie.sh: download the newest `setup-magpie.sh`, run it, then
+  run this file again." (This launcher cannot fix the course profile -
+  its builder lives there, and only the newest distributed copy is
+  guaranteed current.)
 
 ### 7.5 sudo failures
 

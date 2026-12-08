@@ -101,6 +101,9 @@ magpie_fail() {
     sudo)
       hint_line="The password you typed was never accepted. Use your own login/administrator password, then run this file again."
       ;;
+    course)
+      hint_line="The course sandbox settings come from setup-magpie.sh: download the newest setup-magpie.sh, run it, then run this file again."
+      ;;
   esac
   logfile="$MAGPIE_SETUP_DIR/setup-log.txt"
   magpie_say ""
@@ -704,6 +707,23 @@ magpie_pull_nono_profile() {
   magpie_say "OK: nono profile opencode pulled ($NONO_PACK_VERSION)"
 }
 
+# The daily session's sandbox policy: setup-magpie.sh's course profile
+# when it built one, the bare pulled pack otherwise (a machine that never
+# ran the full setup must still launch). Selection only - building stays
+# in setup-magpie.sh, whose probes know GAMS, R and the toolchains. The
+# marker grep mirrors setup-magpie.sh's own-copy test: a hand-made
+# magpie-profile.json is not ours to launch. A stale course profile is
+# still closer to the course policy than the pack, so no schema check
+# here; a damaged one fails and the course hint names the cure.
+magpie_launch_profile() {
+  f="$HOME/.config/nono/profiles/magpie-profile.json"
+  if [ -f "$f" ] && grep -q '"description".*"MAgPIE course' "$f" 2>/dev/null; then
+    echo "magpie-profile"
+  else
+    echo "nolabs-ai/opencode"
+  fi
+}
+
 # ---------------- magpie clone ----------------
 
 magpie_clone_body() {
@@ -736,6 +756,7 @@ magpie_clone_ok() {
 }
 
 magpie_clone_magpie() {
+  blocker=""
   if [ -d "$HOME/magpie/.git" ]; then
     if [ "$(git -C "$HOME/magpie" remote get-url origin 2>/dev/null)" \
       != "$MAGPIE_MAGPIE_URL" ]; then
@@ -768,10 +789,16 @@ magpie_clone_magpie() {
       .keepalive.pid|.setup-fullrun-ok|opencode-dl.tgz|opencode-extract| \
       nono-dl.tar.gz|nono-extract|setup-dl-*) ;;
       *)
-        magpie_fail "magpie folder exists but is not a magpie clone - move it away or delete it"
+        # The launcher only launches: it refuses here, it never moves a
+        # student folder (setup-magpie.sh relocates instead).
+        blocker=$entry
+        break
         ;;
     esac
   done
+  if [ -n "$blocker" ]; then
+    magpie_fail "magpie folder exists but is not a magpie clone - move it away or delete it"
+  fi
   magpie_say_progress "magpie" "about 2-5 min"
   if ! magpie_retry 3 magpie_clone_body; then
     magpie_step_failed "magpie clone" "wifi"
@@ -783,7 +810,7 @@ magpie_clone_magpie() {
 
 magpie_sandbox_smoke() {
   # shellcheck disable=SC2016  # $HOME/$HU_API_KEY expand in the child, not here.
-  ( cd "$HOME/magpie" && nono run --profile nolabs-ai/opencode --allow-cwd --silent -- \
+  ( cd "$HOME/magpie" && nono run --profile "$(magpie_launch_profile)" --allow-cwd --silent -- \
     sh -c 'command -v opencode >/dev/null && test -r "$HOME/.config/opencode/opencode.json" && test -n "$HU_API_KEY"' )
 }
 
@@ -793,6 +820,11 @@ magpie_sandbox_smoke_step() {
     hint=""
     if [ "$MAGPIE_OS" = "linux" ]; then
       hint=landlock
+    fi
+    # With the course profile in play it is the new variable and the
+    # rerun cure applies on both systems, so it outranks landlock.
+    if [ "$(magpie_launch_profile)" = "magpie-profile" ]; then
+      hint=course
     fi
     magpie_step_failed "sandbox smoke" "$hint"
   fi
@@ -816,11 +848,13 @@ magpie_launch() {
     export PATH="$HOME/.nono/bin:$PATH"
   fi
   cd "$HOME/magpie" || magpie_fail "cannot enter $HOME/magpie"
+  profile=$(magpie_launch_profile)
+  magpie_log "launch profile: $profile"
   # Both paths end here (fast path and a fresh install): one line that
   # says the machine is ready, before opencode takes over the terminal.
   magpie_say "OK: setup complete - starting opencode in $HOME/magpie"
   start=$(date +%s)
-  nono run --profile nolabs-ai/opencode --allow-cwd -- opencode >&4 2>&4
+  nono run --profile "$profile" --allow-cwd -- opencode >&4 2>&4
   code=$?
   secs=$(( $(date +%s) - start ))
   magpie_log "launch: exit $code after ${secs}s"
@@ -831,6 +865,11 @@ magpie_launch() {
     hint=""
     if [ "$MAGPIE_OS" = "linux" ]; then
       hint=landlock
+    fi
+    # The repair re-pulls the pack - it cannot fix the course profile
+    # (that file belongs to setup-magpie.sh), so name that cure.
+    if [ "$profile" = "magpie-profile" ]; then
+      hint=course
     fi
     magpie_fail "sandbox did not come up even after repair" "$hint"
   fi
