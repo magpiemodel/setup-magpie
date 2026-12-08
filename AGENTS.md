@@ -71,7 +71,7 @@ On Linux, silence it by unpacking the static GitHub-release binary to
   converged review-fix loop (next section), which closes itself with a
   commit.
 
-- **Dated artifact copy:** a second git-tracked copy `setup-magpie-<Mmm><DD>.sh` (e.g. `setup-magpie-Dec07.sh`) always mirrors `setup-magpie.sh` byte-for-byte and carries the date of the last change. Whenever you touch `setup-magpie.sh`, in the same commit `git mv` the copy to the new date and overwrite it with the current content. Never rename `setup-magpie.sh` itself. The test suite asserts identity.
+- **Dated artifact copy:** each course script `X.sh` has a second git-tracked copy `X-<Mmm><DD>.sh` (e.g. `magpie-opencode-Dec08.sh`) that always mirrors `X.sh` byte-for-byte and carries the date of the last change. Whenever you touch one of the course scripts, in the same commit `git mv` its copy to the new date and overwrite it with the current content. Never rename `X.sh` itself. Each script's own test suite asserts identity.
 
 ## Review-fix loop
 

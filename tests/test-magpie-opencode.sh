@@ -1122,6 +1122,31 @@ grep_no "no course remedy on bare pack" "$STATE/screen.txt" \
   "newest setup-magpie"
 
 # ============================================================
+sec "dated artifact copy"
+# ============================================================
+# Distribution artifact (AGENTS.md): exactly one git-tracked
+# magpie-opencode-<Mmm><DD>.sh at the repo root, mirroring the script
+# byte-for-byte. The hyphen keeps the glob off magpie-opencode.sh itself.
+artifact=""
+artifact_n=0
+for artifact_f in "$HERE"/../magpie-opencode-*.sh; do
+  if [ -e "$artifact_f" ]; then
+    artifact_n=$((artifact_n + 1))
+    artifact="$artifact_f"
+  fi
+done
+if [ "$artifact_n" = "1" ]; then
+  ok "exactly one dated artifact copy (count $artifact_n: $(basename "$artifact"))"
+  if cmp -s "$SCRIPT" "$artifact"; then
+    ok "artifact copy byte-identical to magpie-opencode.sh"
+  else
+    no "artifact copy byte-identical to magpie-opencode.sh"
+  fi
+else
+  no "exactly one dated artifact copy (count $artifact_n)"
+fi
+
+# ============================================================
 printf '\n========================================\n'
 printf 'PASS: %d   FAIL: %d\n' "$PASS_N" "$FAIL_N"
 [ "$FAIL_N" = 0 ] || exit 1
