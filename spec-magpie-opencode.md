@@ -523,11 +523,17 @@ outcome:
    BOTH paths: the fast path is otherwise silent until opencode's own
    UI appears, so a student cannot tell "ready" from "hanging".
 2. Launch with explicit fds: `nono run --profile <launch profile>
-   --allow-cwd -- opencode >&4 2>&4` (stdin is already the real
+   --allow-cwd -- opencode --standalone >&4 2>&4` (stdin is already the
+   real
    terminal; `main`'s own
    fd 1/2 stay the log - no fd restore is needed thanks to the scoped
    redirect, 5). `<launch profile>` = the 6.8 selection; log
    `launch profile: <name>` first, so the log says which sandbox ran.
+   `--standalone` is mandatory: by default opencode attaches to the
+   shared background SERVER, whose process sits outside this sandbox -
+   nono can only restrict what it started, so the session would escape
+   the profile. Standalone runs a private server inside the sandboxed
+   process tree, where the profile holds.
    Remember the start time, `wait`. The child gets this
    run's environment (`PATH`, `HU_API_KEY`) and `~/magpie` as workdir
    (the profile makes it read-write). Network is open in both profiles,

@@ -854,7 +854,10 @@ magpie_launch() {
   # says the machine is ready, before opencode takes over the terminal.
   magpie_say "OK: setup complete - starting opencode in $HOME/magpie"
   start=$(date +%s)
-  nono run --profile "$profile" --allow-cwd -- opencode >&4 2>&4
+  # --standalone: the default TUI talks to the shared background server,
+  # which lives OUTSIDE this sandbox - nono could then not restrict the
+  # real work. A private server keeps everything inside.
+  nono run --profile "$profile" --allow-cwd -- opencode --standalone >&4 2>&4
   code=$?
   secs=$(( $(date +%s) - start ))
   magpie_log "launch: exit $code after ${secs}s"

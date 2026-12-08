@@ -701,7 +701,7 @@ grep_ok "launch sees HU key" "$STATE/launch.txt" "HU=required-but-not-used"
 grep_ok "launch sees installed dir" "$STATE/launch.txt" "$FAKE_HOME/.opencode/bin"
 grep_ok "log launch line" "$FAKE_HOME/setup-magpie/setup-log.txt" "launch: exit 0 after"
 grep_ok "smoke uses --allow-cwd" "$STATE/nono.log" "run --profile nolabs-ai/opencode --allow-cwd --silent"
-grep_ok "launch uses --allow-cwd" "$STATE/nono.log" "run --profile nolabs-ai/opencode --allow-cwd -- opencode"
+grep_ok "launch uses --allow-cwd" "$STATE/nono.log" "run --profile nolabs-ai/opencode --allow-cwd -- opencode --standalone"
 nofile_ok "lock released" "$FAKE_HOME/setup-magpie/.setup.lock"
 grep_ok "pull uses pinned pack version" "$STATE/nono.log" "pull nolabs-ai/opencode@9.9.9"
 grep_ok "pack pinned against updates" "$STATE/nono.log" "nono pin nolabs-ai/opencode"
@@ -1096,7 +1096,7 @@ course_profile_home
 run_e2e
 ret_is "day two exits 0" 0
 grep_ok "fast-path launch uses course profile" "$STATE/nono.log" \
-  "run --profile magpie-profile --allow-cwd -- opencode"
+  "run --profile magpie-profile --allow-cwd -- opencode --standalone"
 grep_ok "launch line names the profile" "$FAKE_HOME/setup-magpie/setup-log.txt" \
   "launch profile: magpie-profile"
 run_e2e MAGPIE_FORCE_SETUP=1
