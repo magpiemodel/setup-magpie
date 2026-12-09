@@ -2288,20 +2288,47 @@ magpie_clone_url_ok() {
   return 1
 }
 
+# ~/magpie holds something that is not the clone. Move it out of the way
+# under a dated name and let the clone proceed - a student folder is
+# never deleted. $1 is why (log only, it names the offending origin or
+# entry). A move that fails is the old hard fail: cloning over a folder
+# that could not be saved would lose it.
+magpie_move_magpie_aside() {
+  reason=$1
+  name="magpie-$(date +%Y-%m-%d)"
+  # A second bad folder on the same day gets the time too, so neither
+  # move can overwrite or nest into the first.
+  if [ -e "$HOME/$name" ]; then
+    name="$name-$(date +%H%M%S)"
+  fi
+  if ! move_msg=$(mv "$HOME/magpie" "$HOME/$name" 2>&1); then
+    magpie_log "magpie: move failed: $move_msg"
+    magpie_fail "magpie folder exists but is not a magpie clone - move it away or delete it"
+  fi
+  magpie_log "magpie: $reason - moved ~/magpie to ~/$name"
+  magpie_say "[$(magpie_now)] - your old ~/magpie folder was not the magpie clone - it is now ~/$name, you can delete it when you no longer need it"
+  magpie_report "setup: moved non-clone magpie folder aside"
+}
+
 magpie_clone_magpie() {
-  if [ -d "$HOME/magpie/.git" ]; then
+  blocker=""
+  if [ -e "$HOME/magpie" ] && [ ! -d "$HOME/magpie" ]; then
+    # A plain file cannot be listed, so the entry loop below never sees it.
+    magpie_move_magpie_aside "not a folder"
+  elif [ -d "$HOME/magpie/.git" ]; then
     cur=$(git -C "$HOME/magpie" remote get-url origin 2>/dev/null)
     if [ -n "$cur" ] && ! magpie_clone_url_ok "$cur"; then
-      magpie_fail "magpie folder exists but is not a magpie clone - move it away or delete it"
+      magpie_move_magpie_aside "origin $cur"
+    else
+      if [ -n "$cur" ] && [ "$cur" != "$MAGPIE_MAGPIE_URL" ]; then
+        magpie_log "magpie: origin is $cur (not the configured URL) - using the existing clone"
+      fi
+      if magpie_clone_ok; then
+        magpie_log "magpie: already cloned"
+        return 0
+      fi
+      magpie_log "magpie: interrupted clone found - healing"
     fi
-    if [ -n "$cur" ] && [ "$cur" != "$MAGPIE_MAGPIE_URL" ]; then
-      magpie_log "magpie: origin is $cur (not the configured URL) - using the existing clone"
-    fi
-    if magpie_clone_ok; then
-      magpie_log "magpie: already cloned"
-      return 0
-    fi
-    magpie_log "magpie: interrupted clone found - healing"
   fi
   # shellcheck disable=SC2045  # ls -A: own-file allowlist check includes dotfiles.
   for entry in $(ls -A "$HOME/magpie" 2>/dev/null); do
@@ -2318,10 +2345,15 @@ magpie_clone_magpie() {
       .keepalive.pid|.setup-fullrun-ok|opencode-dl.tgz|opencode-extract| \
       nono-dl.tar.gz|nono-extract|setup-dl-*) ;;
       *)
-        magpie_fail "magpie folder exists but is not a magpie clone - move it away or delete it"
+        blocker=$entry
+        break
         ;;
     esac
   done
+  # Shared block ends here: what a blocker means is this script's call.
+  if [ -n "$blocker" ]; then
+    magpie_move_magpie_aside "unexpected entry $blocker"
+  fi
   magpie_say_progress "magpie" "about 2-5 min"
   if ! magpie_retry 3 magpie_clone_body; then
     magpie_step_failed "magpie clone"

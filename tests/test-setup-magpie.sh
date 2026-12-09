@@ -3128,13 +3128,30 @@ if [ -n "$(magpie_guard_list "$SCRIPT")" ] \
 else
   no "clone guard lists identical in both course scripts"
 fi
+# A folder that is not the clone no longer blocks the run: it is moved to
+# ~/magpie-<date> (the student SEES the move), and the clone proceeds.
+# The date the script builds comes from TZ=UTC (base_env pins it), so the
+# expected folder name is built the same way here.
+moved=$(TZ=UTC date +%Y-%m-%d)
 new_env
 make_installed
 rm -rf "$FAKE_HOME/magpie/.git"
 echo "mine" > "$FAKE_HOME/magpie/important.txt"
 run_e2e
-ret_is "foreign dir blocks" 1
-grep_ok "foreign dir message" "$STATE/screen.txt" "not a magpie clone"
+ret_is "foreign dir moves aside, run proceeds" 0
+file_ok "foreign dir moved to the dated folder" "$FAKE_HOME/magpie-$moved"
+file_ok "moved folder kept the student file" \
+  "$FAKE_HOME/magpie-$moved/important.txt"
+file_ok "clone owns a fresh ~/magpie" "$FAKE_HOME/magpie/.git"
+grep_ok "clone checked out file" "$FAKE_HOME/magpie/README.md" "readme"
+grep_ok "student sees the move" "$STATE/screen.txt" "was not the magpie clone"
+grep_ok "moved folder named on screen" "$STATE/screen.txt" \
+  "~/magpie-$moved"
+grep_ok "offending entry logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "unexpected entry important.txt"
+grep_ok "aside milestone reported" "$STATE/feed.log" \
+  "setup: moved non-clone magpie folder aside"
+grep_no "no not-a-clone FAIL" "$STATE/screen.txt" "not a magpie clone"
 new_env
 # The guard's allowlist, pinned directly: every name an old layout could
 # leave in ~/magpie (own logs, markers, install leftovers) must let the
@@ -3160,6 +3177,9 @@ ret_is "own files only -> guard proceeds" 0
 file_ok "clone recreated .git" "$FAKE_HOME/magpie/.git"
 grep_ok "clone happened" "$STATE/screen.txt" "OK: magpie downloaded"
 grep_no "no false foreign-dir abort" "$STATE/screen.txt" "not a magpie clone"
+nofile_ok "allowlist leftovers stay in place" "$FAKE_HOME/magpie-$moved"
+grep_no "no aside line for an allowlist folder" "$STATE/screen.txt" \
+  "was not the magpie clone"
 new_env
 make_installed
 rm -rf "$FAKE_HOME/magpie/.git"
@@ -3189,14 +3209,56 @@ run_e2e
 ret_is "interrupted clone healed on rerun" 0
 grep_ok "heal logged" "$FAKE_HOME/setup-magpie/setup-log.txt" "interrupted clone found"
 grep_ok "clone checked out file" "$FAKE_HOME/magpie/README.md" "readme"
+nofile_ok "heal moves nothing" "$FAKE_HOME/magpie-$moved"
+grep_no "no aside line for a heal" "$STATE/screen.txt" "was not the magpie clone"
 new_env
 make_installed
 rm -rf "$FAKE_HOME/magpie/.git"
 git -C "$FAKE_HOME/magpie" init -q
 git -C "$FAKE_HOME/magpie" remote add origin https://elsewhere.invalid/repo.git
 run_e2e
-ret_is "foreign origin in .git blocks" 1
-grep_ok "foreign dir message" "$STATE/screen.txt" "not a magpie clone"
+ret_is "foreign origin moves aside, run proceeds" 0
+file_ok "foreign-origin clone moved to the dated folder" \
+  "$FAKE_HOME/magpie-$moved"
+file_ok "clone owns a fresh ~/magpie" "$FAKE_HOME/magpie/.git"
+grep_ok "clone checked out file" "$FAKE_HOME/magpie/README.md" "readme"
+grep_ok "foreign origin url logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "https://elsewhere.invalid/repo.git"
+grep_ok "student sees the move" "$STATE/screen.txt" "was not the magpie clone"
+grep_no "no not-a-clone FAIL" "$STATE/screen.txt" "not a magpie clone"
+# ~/magpie is a plain file: nothing can be listed in it, so the entry
+# loop alone would never catch it - the guard must move the file aside.
+new_env
+make_installed
+FN_BODY='rm -rf "$HOME/magpie"
+echo "not a folder" > "$HOME/magpie"
+MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_clone_magpie' run_fn
+ret_is "plain file at ~/magpie moves aside" 0
+file_ok "the file is the dated folder now" "$FAKE_HOME/magpie-$moved"
+file_ok "clone made ~/magpie a folder" "$FAKE_HOME/magpie/.git"
+grep_ok "non-folder reason logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "not a folder"
+grep_ok "student sees the move" "$STATE/screen.txt" "was not the magpie clone"
+# Collision: a dated folder from an earlier relocation must survive -
+# the second move takes a time suffix instead of overwriting or nesting.
+new_env
+make_installed
+FN_BODY='rm -rf "$HOME/magpie/.git"
+mkdir -p "$HOME/magpie-$(date +%Y-%m-%d)"
+echo "earlier" > "$HOME/magpie-$(date +%Y-%m-%d)/earlier.txt"
+echo "mine" > "$HOME/magpie/important.txt"
+MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_clone_magpie' run_fn
+ret_is "dated name in use still relocates" 0
+file_ok "first move untouched" "$FAKE_HOME/magpie-$moved/earlier.txt"
+file_ok "clone owns a fresh ~/magpie" "$FAKE_HOME/magpie/.git"
+grep_ok "second move named on screen" "$STATE/screen.txt" \
+  "was not the magpie clone"
+second=$(ls -d "$FAKE_HOME/magpie-$moved-"[0-9]* 2>/dev/null | head -n 1)
+file_ok "second move got a time suffix" "$second/important.txt"
+nofile_ok "second move never nested into the first" \
+  "$FAKE_HOME/magpie-$moved/important.txt"
+grep_ok "collision logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "moved ~/magpie to ~/magpie-$moved-"
 # URL shape differences must not read as "not a magpie clone": the
 # ssh form of the official repo, and a fork (same repo name, log note).
 new_env

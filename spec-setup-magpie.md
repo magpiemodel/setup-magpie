@@ -1,7 +1,7 @@
 # setup-magpie.sh - spec (unified day-one course setup)
 
 Status: implemented in setup-magpie.sh (tests: tests/test-setup-magpie.sh,
-1120 assertions (1119 when shellcheck is absent), all green on a Linux
+1333 assertions (1332 when shellcheck is absent), all green on a Linux
 x86_64 dev host). Date: 2026-11-18.
 
 ## 1. Purpose
@@ -76,7 +76,9 @@ failure the screen names the step, the code name and the path of
   function always returns 0. The clone guard's allowlist keeps all
   these names anyway: it is the second line for leftovers the sweep
   could not remove, and a leftover or foreign-looking file must never
-  block a clone.
+  block a clone. Content that is genuinely not the clone moves aside to
+  a dated folder (`~/magpie-<date>`, 6.8) rather than failing the run -
+  nothing is ever deleted from `~/magpie`.
 - Extra downloads (GAMS, R, gfortran, pandoc) go under
   `~/setup-magpie` named `setup-dl-*` and are deleted on success AND in
   the EXIT trap - a crash never leaves foreign files behind. Leftover
@@ -702,7 +704,39 @@ ends in the same repo basename (a student's fork; a log line notes
 origin is kept as-is. An empty origin (removed remote) is own state:
 no note, no failure - a clone that still resolves HEAD is kept, a
 broken one goes to the clone body, which adds the configured remote.
-Any other origin: foreign-origin failure.
+Any other origin: the folder is not the clone, so it is RELOCATED
+instead of failing the run (`magpie_move_magpie_aside`, issue I19 - a
+2026-12-07 macOS run died on exactly this guard, clean until then, and
+neither the post nor the screen said what blocked the clone). The same
+recovery covers an entry outside the allowlist (the shared guard block
+below stops at the first offender into `blocker`, and each script reacts
+its own way), and a `~/magpie` that is not a folder at all (a plain file
+cannot be listed, so the entry loop alone never sees it):
+
+- Target `~/magpie-<YYYY-MM-DD>` (`date +%Y-%m-%d`). If that name is
+  already taken - a second bad folder on one day - the time is appended
+  (`-<HHMMSS>`), so a later move can neither overwrite the earlier one
+  nor land inside it.
+- The move is the whole recovery: nothing is deleted, the student's
+  content stays where it was moved to. Only a FAILED move keeps the old
+  hard fail, byte-identical message ("magpie folder exists but is not a
+  magpie clone - move it away or delete it"), with `mv`'s own error in
+  the log: a folder that can be neither moved nor cloned over must never
+  be trampled.
+- The student sees one line ("your old ~/magpie folder was not the
+  magpie clone - it is now ~/magpie-<date>, you can delete it when you
+  no longer need it") - the move must never be log-only. The precise
+  reason goes to the log (`origin <url>`, `unexpected entry <name>`,
+  `not a folder` - the diagnostics the Ferret576 post was missing), and
+  the milestone posts one feed line, `setup: moved non-clone magpie
+  folder aside` (same shape as `setup: replaced non-course gamslice.txt`).
+- Untouched, as before: an allowlist-only folder clones IN PLACE with
+  its leftovers standing, and an interrupted clone (acceptable origin,
+  HEAD unresolved) heals. Neither path ever produces a dated folder.
+
+`magpie-opencode.sh` shares the guard block but keeps refusing: it only
+launches, it does not clone, so it never moves a student folder (its
+spec 6.9).
 
 ### 6.9 macOS SDK pin (I16)
 
@@ -1274,8 +1308,8 @@ unless every STUB_ name in the file sits in that lock; GIT_DIR-style
 git pointers are cleared before the fixture repos are built; pinned
 block sedded to 9.9.9/fake shas; scenario
 trees cloned from one template via hardlinks; previous scratch moved
-aside with a detached background rm): 1120
-assertions (1119 without shellcheck) - syntax (bash -n, bash32
+aside with a detached background rm): 1333
+assertions (1332 without shellcheck) - syntax (bash -n, bash32
 guard on script and harness - it flags bash4+ syntax AND the 2's hard
 rules: double bracket, dollar-RANDOM, process substitution - shellcheck
 -s bash where present; a per-idiom fixture self-test pins the guard
@@ -1450,18 +1484,29 @@ skip + the FC bin dir registered, FC unresolved = retry + fail with
 ONE diagnostic line listing BOTH bin dirs; the snippet's mechanisms -
 first-token scan, `file.access` executability gate, bare-name
 `Sys.which` - pinned on the SOURCE text for the same reason);
-GAMS linux self-extractor; clone guards (foreign dir,
-foreign origin, ssh/`.git`/trailing-slash/fork origin accepted, removed
+GAMS linux self-extractor; clone guards (foreign dir and
+foreign origin now MOVE ASIDE instead of failing - each an E2E: the run
+reaches its happy end, the old content survives untouched under
+`~/magpie-<date>`, a fresh clone owns `~/magpie`, the move is on SCREEN,
+the offending entry name / origin URL is in the LOG and the aside
+milestone in the feed; plus two units for what the loop cannot see or
+could clobber - a plain FILE at `~/magpie`, and a `~/magpie-<date>` name
+already taken by an earlier move (the second one takes a `-HHMMSS`
+suffix, nothing nests into the first); ssh/`.git`/trailing-slash/fork origin accepted, removed
 origin proceeds, interrupted heal, and every legacy `~/magpie` name
 tolerated by the guard as a UNIT (`magpie_clone_magpie` run with all
 of them present at once - own log, help dumps, markers, `setup-dl-*`,
 dl tarballs, extract dirs, pid + lock - since the real entry flow
 already swept them; this also pins the clone step as the only maker of
-`~/magpie`), one E2E proving the entry sweep moves the markers out of
+`~/magpie`), and both paths that must stay calm asserted to move NOTHING
+(no dated folder, no screen line): the allowlist-only folder and the
+interrupted heal.
+one E2E proving the entry sweep moves the markers out of
 `~/magpie` (clone then sees a bare folder, the run FAILs only on the
 migrated stale marker),
 and the two scripts' guard lists compared VERBATIM (comments aside -
-both specs pin one shared list));
+both specs pin one shared list, only the reaction after it differs:
+relocate here, refuse there));
 gate (child output and nono's own banner in the
 log exactly once and NOT on screen, parent prints the sandbox OK line,
 child exit code wins, sudo cooled at that instant), full run
