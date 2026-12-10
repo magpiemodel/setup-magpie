@@ -3,8 +3,11 @@
 # and never posts to the course feed.
 #
 # Purpose: run setup-magpie.sh on a real Apple-silicon Mac with real installers
-# and hand the whole machine state back as an artifact.
+# and hand the whole machine state back as an artifact. The ubuntu-26.04 image
+# runs the same course on the students' Linux build (their WSL2 is Ubuntu
+# 26.04 LTS); macOS-only steps guard on the image name.
 # Usage: gh workflow run mac-bench.yml --ref <branch> -f mode=setup-no-run -f tag=note
+#        Linux run: add -f image=ubuntu-26.04
 #        GitHub only offers the button once this file is on the default branch.
 # Licence: none. There is no licence channel here at all - no secret, no paste,
 # no committed licence file - and the free demo licence a fresh GAMS install
@@ -25,11 +28,12 @@ on:
   workflow_dispatch:
     inputs:
       image:
-        description: macOS runner
+        description: Runner image (mac bench or Ubuntu Linux bench)
         type: choice
         default: macos-26
         options:
           - macos-26
+          - ubuntu-26.04
       mode:
         description: How far to go (no licence, so never the solve)
         type: choice
@@ -38,7 +42,7 @@ on:
           - setup-no-run
           - check-only
       reclaim_disk:
-        description: Delete Xcode and Android when free space is low
+        description: Delete Xcode and Android when free space is low (macOS only)
         type: boolean
         default: true
       clean_path:
@@ -61,9 +65,11 @@ on:
 permissions:
   contents: read
 
-# Dispatches are deliberately serialised: one bench owns the machine at a time.
+# Dispatches are deliberately serialised: one bench owns the machine at a
+# time. Per image, so a Linux run never queues behind a mac bench (whose
+# arm64 pool is the scarce one).
 concurrency:
-  group: mac-bench
+  group: mac-bench-${{ inputs.image }}
   cancel-in-progress: false
 
 env:
@@ -82,17 +88,27 @@ jobs:
           mkdir -p "$WORK"
           {
             date -u
-            sw_vers
             uname -a
+            grep PRETTY_NAME /etc/os-release 2>/dev/null || sw_vers
             /bin/bash --version | head -1
             echo "PATH=$PATH"
             echo "HOME=$HOME USER=$USER"
-            xcode-select -p || echo "no xcode-select path"
-            clang --version | head -1
-            sysctl -n hw.ncpu hw.memsize
             df -k / "$HOME"
             sudo -n true && echo "sudo: passwordless" || echo "sudo: prompt"
-            csrutil status || true
+            if [ "$(uname)" = Darwin ]; then
+              xcode-select -p || echo "no xcode-select path"
+              clang --version | head -1
+              sysctl -n hw.ncpu hw.memsize
+              csrutil status || true
+              pkgutil --pkgs | grep -iE 'gams|R-|pandoc|tinytex' || echo "no course pkgs"
+              ls /Applications
+            else
+              gcc --version | head -1
+              nproc
+              dpkg -l | grep -iE '^ii\s+(r-base|r-recommended|pandoc)' \
+                || echo "no course debs"
+              ls /opt
+            fi
             tools="git curl pandoc R Rscript gfortran gfortran-13 brew gams nono \
                    opencode latex pdflatex"
             for c in $tools; do
@@ -110,13 +126,11 @@ jobs:
                 printf '%-12s %s\n' "$c" "$(command -v "$c" || echo -)"
               done
             )
-            pkgutil --pkgs | grep -iE 'gams|R-|pandoc|tinytex' || echo "no course pkgs"
-            ls /Applications
           } > "$WORK/00-inventory.txt" 2>&1
           cat "$WORK/00-inventory.txt"
 
       - name: reclaim disk
-        if: inputs.reclaim_disk
+        if: inputs.reclaim_disk && inputs.image == 'macos-26'
         run: |
           {
             df -k "$HOME"
@@ -239,9 +253,10 @@ jobs:
           cp "$HOME/.Renviron" "$b/93-Renviron.txt" 2>/dev/null || true
           cp "$HOME/.Rprofile" "$b/94-Rprofile.txt" 2>/dev/null || true
           cp "$HOME/.zshrc" "$b/95-zshrc.txt" 2>/dev/null || true
+          cp "$HOME/.bashrc" "$b/95-bashrc.txt" 2>/dev/null || true
           {
             df -k /
-            sw_vers
+            grep PRETTY_NAME /etc/os-release 2>/dev/null || sw_vers
             git -C "$HOME/magpie" log -1 --oneline 2>&1 || echo "no magpie clone"
             if [ -x "$HOME/.nono/bin/nono" ]; then
               "$HOME/.nono/bin/nono" --version
@@ -251,8 +266,11 @@ jobs:
               echo "nono not found"
             fi
           } > "$b/96-state.txt" 2>&1
-          # Script-pinned data dirs (not OS defaults): renv cache and madrat folder.
-          du -sh "$HOME/Library/TinyTeX" "$HOME/.cache/R/renv" "$HOME/.madrat" \
+          # Script-pinned data dirs (not OS defaults): TinyTeX, renv cache and
+          # madrat folder. TinyTeX home differs per OS.
+          if [ "$(uname)" = Darwin ]; then tinytex="$HOME/Library/TinyTeX"
+          else tinytex="$HOME/.TinyTeX"; fi
+          du -sh "$tinytex" "$HOME/.cache/R/renv" "$HOME/.madrat" \
             > "$b/97-du.txt" 2>&1 || true
           tail -60 "$HOME/setup-magpie/setup-log.txt" > "$b/98-log-tail.txt" 2>&1 || true
           # What a failed or hung library gate left behind: a bounded tail
@@ -272,7 +290,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mac-${{ inputs.image }}-${{ github.run_number }}${{ inputs.tag && format('-{0}', inputs.tag) || '' }}
+          name: bench-${{ inputs.image }}-${{ github.run_number }}${{ inputs.tag && format('-{0}', inputs.tag) || '' }}
           path: ${{ env.WORK }}/bundle
           retention-days: 14
 
