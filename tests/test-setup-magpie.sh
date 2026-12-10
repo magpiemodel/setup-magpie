@@ -332,11 +332,36 @@ case "$*" in
     ;;
   *"renv::hydrate"*"rmarkdown"*)
     # The gate's repair: STUB_HYDRATE_EXIT=1 keeps the library broken.
+    # STUB_HYDRATE_NOISE scripts what the repair PRINTS, in the words renv
+    # really uses (measured against renv 1.2.4): net and build print their
+    # reason and exit 0 WITHOUT healing the library - a failed repair that
+    # still reports success - and heal names an earlier download failure
+    # and then fixes the library.
     if [ -n "${MAGPIE_SANDBOX_CHILD:-}" ]; then
+      case "${STUB_HYDRATE_NOISE:-}" in
+        net)
+          echo "REPAIRNOISE - Querying repositories for available source packages ... Done!"
+          echo "renv was unable to query available packages from the following repositories:"
+          echo "error downloading 'https://cloud.r-project.org/src/contrib/PACKAGES' [error code 7]"
+          echo "The following package(s) were not installed successfully:"
+          echo "- [lucode2]: package 'lucode2' is not available"
+          ;;
+        build)
+          echo "REPAIRNOISE - installing source package 'magclass'"
+          echo "ERROR: compilation failed for package 'magclass'"
+          echo "removing ... had non-zero exit status 1"
+          ;;
+        heal)
+          echo "REPAIRNOISE - error downloading 'https://cloud.r-project.org/src/contrib/PACKAGES' [error code 7]"
+          ;;
+      esac
       if [ "${STUB_HYDRATE_EXIT:-0}" != "0" ]; then
         echo "Error: hydrate failed - course feed unreachable" >&2
         exit "${STUB_HYDRATE_EXIT}"
       fi
+      case "${STUB_HYDRATE_NOISE:-}" in
+        net|build) exit 0 ;;
+      esac
       : > "$STATE/lib_healed"
       exit 0
     fi
@@ -540,6 +565,11 @@ if [ -n "$up" ]; then
   exit "${STUB_FEED_FAIL:-0}"
 fi
 echo "$url" >> "$STATE/curl.log"
+if [ -n "$url" ] && [ "$out" = "/dev/null" ]; then
+  # A reachability probe (the readiness gate asks whether the R package
+  # repository answers at all): STUB_CURL_PROBE_EXIT scripts "no".
+  exit "${STUB_CURL_PROBE_EXIT:-0}"
+fi
 if [ -n "$url" ] && [ -n "$out" ]; then
   base=$(basename "$url")
   c="$STATE/dl_count_$base"
@@ -708,6 +738,42 @@ exit 0
 EOS
   chmod 755 "$STATE/archives/linux_x64_64_sfx.exe"
 
+  # --- I18: fake jpeg/libpng source trees (mac R build libs step) ---
+  # configure and make are stubs: configure logs its call, make install
+  # writes the headers the real step must leave under $MAGPIE_R_LIBS_PREFIX.
+  mkdir -p "$ENV/build_rl/jpeg-9f" "$ENV/build_rl/libpng-1.6.50"
+  for d in jpeg-9f libpng-1.6.50; do
+    cat > "$ENV/build_rl/$d/configure" <<'EOS'
+#!/bin/sh
+echo "$PWD/configure $*" >> "$STATE/configure.log"
+exit 0
+EOS
+    chmod 755 "$ENV/build_rl/$d/configure"
+  done
+  cat > "$FAKE_BIN/make" <<'EOS'
+#!/bin/sh
+echo "make $*" >> "$STATE/make.log"
+p="${MAGPIE_R_LIBS_PREFIX:?}"
+case $(basename "$PWD") in
+  jpeg-*)
+    if [ "$1" = "install" ]; then
+      mkdir -p "$p/include" "$p/lib"
+      : > "$p/include/jpeglib.h"
+      : > "$p/lib/libjpeg.dylib"
+    fi ;;
+  libpng-*)
+    if [ "$1" = "install" ]; then
+      mkdir -p "$p/include" "$p/lib"
+      : > "$p/include/png.h"
+      : > "$p/lib/libpng.dylib"
+    fi ;;
+esac
+exit "${STUB_MAKE_FAIL:-0}"
+EOS
+  chmod 755 "$FAKE_BIN/make"
+  tar -czf "$STATE/archives/jpegsrc.v9f.tar.gz" -C "$ENV/build_rl" jpeg-9f
+  tar -czf "$STATE/archives/libpng-1.6.50.tar.gz" -C "$ENV/build_rl" libpng-1.6.50
+
   sha_of() { sha256sum "$1" | cut -d ' ' -f 1; }
   OC_SHA=$(sha_of "$STATE/archives/cli-$OC_TARGET-9.9.9.tgz")
   NONO_SHA=$(sha_of "$STATE/archives/nono-v9.9.9-$NONO_TRIPLE.tar.gz")
@@ -718,6 +784,8 @@ EOS
   R_PKG_SHA_ARM=$(sha_of "$STATE/archives/R-4.6.2-arm64.pkg")
   PD_SHA=$(sha_of "$STATE/archives/pandoc-3.14-x86_64-macOS.pkg")
   PD_SHA_ARM=$(sha_of "$STATE/archives/pandoc-3.14-arm64-macOS.pkg")
+  RL_JPEG_SHA=$(sha_of "$STATE/archives/jpegsrc.v9f.tar.gz")
+  RL_PNG_SHA=$(sha_of "$STATE/archives/libpng-1.6.50.tar.gz")
 
   # --- local git origin for the magpie clone ---
   git init --bare -q -b main "$STATE/origin.git"
@@ -746,6 +814,8 @@ EOS
       -e "s|^R_SHA256_DARWIN_X64=.*|R_SHA256_DARWIN_X64=\"$R_PKG_SHA\"|" \
       -e "s|^PANDOC_SHA256_DARWIN_ARM64=.*|PANDOC_SHA256_DARWIN_ARM64=\"$PD_SHA_ARM\"|" \
       -e "s|^PANDOC_SHA256_DARWIN_X64=.*|PANDOC_SHA256_DARWIN_X64=\"$PD_SHA\"|" \
+      -e "s|^JPEGSRC_SHA256=.*|JPEGSRC_SHA256=\"$RL_JPEG_SHA\"|" \
+      -e "s|^LIBPNG_SHA256=.*|LIBPNG_SHA256=\"$RL_PNG_SHA\"|" \
       -e 's|^STATUS_URL=.*|STATUS_URL="https://TESTTOKEN:TESTPASS@feed.invalid/webdav"|' \
       "$SCRIPT" > "$ENV/magpie.sh"
   chmod +x "$ENV/magpie.sh"
@@ -829,23 +899,27 @@ _magpie_env_lock() {
   unset BASH_ENV CDPATH GLOBIGNORE POSIXLY_CORRECT
   unset MAGPIE_SANDBOX_CHILD HU_API_KEY
   unset MAGPIE_LIC_MISSING MAGPIE_PKG_GDIR MAGPIE_REPORT_SEQ
+  unset MAGPIE_GATE_DETAIL MAGPIE_GATE_VERDICT MAGPIE_GATE_CHILD_LOG
   unset MAGPIE_SETUP_VERSION MAGPIE_FAIL_POSTED MAGPIE_HANDLE
   unset MAGPIE_REPORT_FILE
   unset MAGPIE_DISK_WARN_GB MAGPIE_DISK_ABORT_GB
   unset MAGPIE_GFORTRAN_DIR MAGPIE_GFORTRAN_DIR_NEW
   unset MAGPIE_GAMS_FRAMEWORK_DIR MAGPIE_TOOLCHAIN_DIRS
   unset MAGPIE_TOOLCHAIN_DIRS_DARWIN MAGPIE_DPKG_DIRS
+  unset MAGPIE_R_LIBS_PREFIX
   unset MAGPIE_MAC_SDKS_DIR MAGPIE_SDK_PIN MAGPIE_SDK_PIN_DONE
   unset MAGPIE_SDK_PIN_NOLINK SDKROOT
   unset STUB_APT_FAIL STUB_APT_INSTALL_FAILS STUB_BAD_ARCHIVE
   unset STUB_BAD_GAMS STUB_BAD_NONO STUB_CC_FAIL_ALL STUB_CC_FAIL_DEFAULT
-  unset STUB_CC_GOOD_SDK STUB_CURL_DL_FAILS STUB_DF_AVAIL_KB
-  unset STUB_DPKG_HALF STUB_DPKG_MISSING STUB_FC_PATH STUB_FEED_FAIL
-  unset STUB_FULLRUN_CAPTURE STUB_FULLRUN_CRASH STUB_FULLRUN_DAMAGED
+  unset STUB_CC_GOOD_SDK STUB_CURL_DL_FAILS STUB_CURL_PROBE_EXIT
+  unset STUB_DF_AVAIL_KB STUB_DPKG_HALF STUB_DPKG_MISSING STUB_FC_PATH
+  unset STUB_FEED_FAIL STUB_FULLRUN_CAPTURE STUB_FULLRUN_CRASH
+  unset STUB_FULLRUN_DAMAGED
   unset STUB_FULLRUN_FAIL STUB_FULLRUN_LEAK_LOCK STUB_FULLRUN_LEAK_TGZ
   unset STUB_FULLRUN_NOTHING STUB_FULLRUN_NO_OUTPUT STUB_FULLRUN_ONEFRAME
   unset STUB_FULLRUN_RESTART STUB_FULLRUN_RSCRIPT_EXIT STUB_GF_TARGET
-  unset STUB_GAMS_BANNER STUB_HYDRATE_EXIT STUB_ID_ROOT STUB_INSTALLER_FAIL
+  unset STUB_GAMS_BANNER STUB_HYDRATE_EXIT STUB_HYDRATE_NOISE
+  unset STUB_ID_ROOT STUB_INSTALLER_FAIL STUB_MAKE_FAIL
   unset STUB_NONO_GATE_EXIT STUB_NONO_PULL_FAILS STUB_NONO_PULL_WRONG_VER
   unset STUB_NONO_VALIDATE_ERR STUB_NONO_VALIDATE_EXIT STUB_PROBE_FAILS
   unset STUB_RENV_EXIT STUB_R_OLD STUB_SUDO_AS_ROOT STUB_SUDO_N_OK
@@ -1418,6 +1492,8 @@ grep_ok "gate args: check-only child" "$STATE/nono.log" "--check-only"
 grep_ok "gate args: env switch" "$STATE/nono.log" "MAGPIE_CHECK_ONLY=1"
 grep_ok "gate args: madrat mainfolder passed" "$STATE/nono.log" "MADRAT_MAINFOLDER="
 grep_ok "gate args: renv cache passed" "$STATE/nono.log" "RENV_PATHS_CACHE="
+grep_ok "gate args: renv transactional off passed" "$STATE/nono.log" \
+  "RENV_CONFIG_INSTALL_TRANSACTIONAL=false"
 grep_ok "gate args: report file name passed" "$STATE/nono.log" \
   "MAGPIE_REPORT_FILE=setup-magpie-Dec02.sh"
 # The cached sudo credential is dropped with the refresher (no warm
@@ -1475,6 +1551,7 @@ file_ok "R cache dir created" "$FAKE_HOME/.cache/R"
 file_ok "R config dir created" "$FAKE_HOME/.config/R"
 cnt_is "MADRAT rc line deduped" "MADRAT_MAINFOLDER" "$FAKE_HOME/.bashrc" 1
 cnt_is "RENV rc line deduped" "RENV_PATHS_CACHE" "$FAKE_HOME/.bashrc" 1
+cnt_is "transactional rc line deduped" "RENV_CONFIG_INSTALL_TRANSACTIONAL" "$FAKE_HOME/.bashrc" 1
 # A comment merely mentioning the variable must NOT suppress the export
 # (old unanchored grep did) - and the real export line must appear.
 new_env
@@ -1482,6 +1559,7 @@ printf '# discussed MADRAT_MAINFOLDER and RENV_PATHS_CACHE here\n' > "$FAKE_HOME
 FN_BODY='MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_register_caches' run_fn
 cnt_is "MADRAT export still written once" '^export MADRAT_MAINFOLDER=' "$FAKE_HOME/.bashrc" 1
 cnt_is "RENV export still written once" '^export RENV_PATHS_CACHE=' "$FAKE_HOME/.bashrc" 1
+cnt_is "transactional export still written once" '^export RENV_CONFIG_INSTALL_TRANSACTIONAL=' "$FAKE_HOME/.bashrc" 1
 # PATH lines: only real PATH entries count - a comment mentioning a
 # longer path ("/usr/local/bin/foo") must not suppress the add, and
 # already-present entries (own form or the tex installer's form) must
@@ -1519,6 +1597,46 @@ printf 'export FOO=1' > "$FAKE_HOME/.bashrc"
 FN_BODY='MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_register_caches' run_fn
 cnt_is "cache line starts its own line" '^export MADRAT_MAINFOLDER=' "$FAKE_HOME/.bashrc" 1
 grep_ok "cache add keeps last line" "$FAKE_HOME/.bashrc" '^export FOO=1$'
+
+# ============================================================
+sec "macOS R build libraries (I18)"
+# ============================================================
+# CRAN mac binaries can lag the source tree: jpeg/ggiraph then build
+# from source and die on headers the CLT does not ship (spec 6.10).
+# The step seeds R's own external-lib home (/opt/R/<arch>, test-
+# overridden through MAGPIE_R_LIBS_PREFIX) with jpeg+png, built by
+# plain configure/make - the CLT alone, no cmake (students lack it).
+new_env
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1; magpie_step_r_libs' \
+  run_fn MAGPIE_R_LIBS_PREFIX="$FAKE_HOME/optR"
+ret_is "r build libs seed succeeds" 0
+grep_ok "configure ran against the prefix" "$STATE/configure.log" \
+  "--prefix=$FAKE_HOME/optR"
+grep_ok "libpng tree configured" "$STATE/configure.log" "libpng-1.6.50/configure"
+grep_ok "shared jpeg build requested" "$STATE/configure.log" "--enable-shared"
+grep_ok "parallel make logged" "$STATE/make.log" "make -j2"
+cnt_is "both installs go via sudo" "^sudo make install$" "$STATE/sudo.log" 2
+grep_ok "seeded tree made world-readable" "$STATE/sudo.log" \
+  "sudo chmod -R a+rX $FAKE_HOME/optR"
+file_ok "jpeg header seeded" "$FAKE_HOME/optR/include/jpeglib.h"
+file_ok "png header seeded" "$FAKE_HOME/optR/include/png.h"
+grep_ok "OK line on screen" "$STATE/screen.txt" "OK: R build libraries ready"
+# Skip-if-done in the SAME env: headers present means no second
+# download and no rebuild (mirrors every later run of the script).
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1; magpie_step_r_libs' \
+  run_fn MAGPIE_R_LIBS_PREFIX="$FAKE_HOME/optR"
+ret_is "re-run skips the seed" 0
+cnt_is "jpeg tarball downloaded exactly once" "jpegsrc.v9f" "$STATE/curl.log" 1
+cnt_is "installs still only twice" "^sudo make install$" "$STATE/sudo.log" 2
+# A failing build exhausts the retries and names the step (gfortran
+# failure idiom: pass-1 unit scenario ends ret 1 with the named line).
+new_env
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1; magpie_step_r_libs' \
+  run_fn MAGPIE_R_LIBS_PREFIX="$FAKE_HOME/optR" STUB_MAKE_FAIL=1
+ret_is "build failure fails the step" 1
+grep_ok "failure names the step" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "step failed after retries: R build libraries"
+nofile_ok "half-built tree not left as done" "$FAKE_HOME/optR/include/jpeglib.h"
 
 # ============================================================
 sec "TERM trap cleanup"
@@ -3320,6 +3438,8 @@ ret_is "full run completes" 0
 grep_ok "sandbox run via profile" "$STATE/nono.log" "run --profile magpie-profile --allow-cwd -- env"
 grep_ok "madrat mainfolder passed" "$STATE/nono.log" "MADRAT_MAINFOLDER="
 grep_ok "renv cache passed" "$STATE/nono.log" "RENV_PATHS_CACHE="
+grep_ok "renv transactional off passed" "$STATE/nono.log" \
+  "RENV_CONFIG_INSTALL_TRANSACTIONAL=false"
 grep_ok "report file name passed" "$STATE/nono.log" \
   "MAGPIE_REPORT_FILE=setup-magpie-Dec02.sh"
 grep_ok "PATH passed" "$STATE/nono.log" "PATH="
@@ -3814,6 +3934,153 @@ magpie_sandbox_gate' run_fn
 ret_is "sandbox gate survives newline-only IFS" 0
 grep_ok "licmode reaches the child as one env word" "$STATE/nono.log" \
   "MAGPIE_CHECK_ONLY=1 MAGPIE_NO_COURSE_LICENCE=1 PATH="
+
+# ============================================================
+sec "R library gate failure detail (I18)"
+# ============================================================
+# A cold renv library is the one case the readiness gate cannot read: renv
+# reports a failed install and STILL exits 0 (measured against renv 1.2.4:
+# "The following package(s) were not installed successfully" with exit 0),
+# and its reason sits among hundreds of download lines - so the positional
+# 25-line tail of a FAIL post never carried it (2026-12-07 uploads: every
+# one of them said only "R library incomplete"). Probe and repair now
+# stream into the work-dir child log, the post names the reason, and a
+# repository nobody can reach is no longer reported as a broken library.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+magpie_step_full_run' run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_NOISE=heal
+ret_is "repair chatter does not stop the run" 0
+file_ok "gate child log written" \
+  "$FAKE_HOME/setup-magpie/.setup-gate-child.log"
+grep_ok "repair chatter captured" \
+  "$FAKE_HOME/setup-magpie/.setup-gate-child.log" "REPAIRNOISE"
+grep_ok "probe error captured too" \
+  "$FAKE_HOME/setup-magpie/.setup-gate-child.log" "there is no package called"
+grep_ok "repair chatter still reaches the log" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" "REPAIRNOISE"
+grep_no "repair chatter stays off screen" "$STATE/screen.txt" "REPAIRNOISE"
+grep_ok "run finished after the repaired library" "$STATE/feed.log" \
+  "setup: full run finished"
+grep_no "a repaired library never posts a repair section" "$STATE/feed.log" \
+  "--- R library repair lines ---"
+# The repair is no longer silenced: suppressMessages swallowed exactly the
+# chatter that explains a cold library. Pinned on the source text.
+grep_no "repair chatter is captured, not silenced" "$SCRIPT" \
+  "suppressMessages(renv::hydrate"
+# One gate call, one child log: the next gate replaces what the last one
+# printed, so a verdict can only quote the repair that produced it.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+magpie_r_library_ready "$PATH" || true
+magpie_r_library_ready "$PATH" || true' \
+  run_fn STUB_PROBE_FAILS=99 STUB_HYDRATE_NOISE=net
+grep_ok "gate child log exists after two gate calls" \
+  "$FAKE_HOME/setup-magpie/.setup-gate-child.log" "REPAIRNOISE"
+cnt_is "second gate call replaced the first repair output" \
+  "REPAIRNOISE" "$FAKE_HOME/setup-magpie/.setup-gate-child.log" 1
+cnt_is "child log holds the two probes of the last gate call only" \
+  "there is no package called" \
+  "$FAKE_HOME/setup-magpie/.setup-gate-child.log" 2
+# Dead repository, pass 2 (the standard retry pass already ran, and it saw
+# the same connection failure, so the verdict may call it reproducible):
+# the post names the download failure, and the connection verdict stands
+# because the same address is checked OUTSIDE the sandbox too.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2
+MAGPIE_PASS1_STEP="R package repository not reachable from this computer - check the internet connection and try again"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=99 STUB_HYDRATE_NOISE=net STUB_CURL_PROBE_EXIT=7
+ret_is "gate failure with an unreachable repository fails" 1
+grep_ok "repository probed outside the sandbox" "$STATE/curl.log" \
+  "cloud.r-project.org/src/contrib/PACKAGES"
+grep_ok "probe failure logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "repository .* unreachable from this computer"
+grep_ok "connection verdict on screen" "$STATE/screen.txt" \
+  "SETUP FAILED (twice, reproducible): R package repository not reachable"
+grep_ok "connection verdict fed" "$STATE/feed.log" \
+  "setup: FAIL R package repository not reachable from this computer"
+grep_no "no TA verdict for a dead connection" "$STATE/feed.log" \
+  "setup: FAIL course R feed unreachable"
+grep_ok "FAIL post carries the repair section" "$STATE/feed.log" \
+  "--- R library repair lines ---"
+grep_ok "FAIL post names the download failure" "$STATE/feed.log" \
+  "error downloading"
+grep_ok "repair reason reaches the screen too" "$STATE/screen.txt" \
+  "error downloading"
+grep_ok "log tail still rides along" "$STATE/feed.log" \
+  "--- last 25 log lines ---"
+bodybytes=$(wc -c < "$STATE/feed.log" | tr -d ' ')
+if [ "$bodybytes" -le 3300 ]; then
+  ok "post stays inside the upload budget ($bodybytes bytes)"
+else
+  no "post stays inside the upload budget ($bodybytes bytes)"
+fi
+# The address answers OUTSIDE the sandbox, so the student's internet is
+# fine and a person is needed: the TA verdict stands, same repair detail.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2
+MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=99 STUB_HYDRATE_NOISE=net
+ret_is "reachable repository keeps the TA verdict" 1
+grep_ok "unsandboxed answer logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "answers outside the sandbox"
+grep_ok "TA verdict unchanged when the repository answers" "$STATE/screen.txt" \
+  "course R feed unreachable / R library incomplete - tell the TA"
+grep_no "no connection verdict when the repository answers" "$STATE/screen.txt" \
+  "R package repository not reachable"
+grep_ok "repair detail still reaches the post" "$STATE/feed.log" \
+  "error downloading"
+# A build failure is never a connection problem: no probe runs, the TA
+# verdict stands, and the compiler line is what the post carries.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2
+MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=99 STUB_HYDRATE_NOISE=build
+ret_is "build failure keeps the TA verdict" 1
+nofile_ok "no repository probe for a build failure" "$STATE/curl.log"
+grep_no "no connection verdict for a build failure" "$STATE/screen.txt" \
+  "R package repository not reachable"
+grep_ok "TA verdict for a build failure" "$STATE/screen.txt" \
+  "course R feed unreachable / R library incomplete - tell the TA"
+grep_ok "FAIL post names the compile failure" "$STATE/feed.log" \
+  "compilation failed for package"
+# A gate that fails without saying anything renv-shaped (no reason line in
+# the child log) keeps the verdict exactly as it was, and posts no section.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2
+MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_EXIT=1
+ret_is "silent repair failure keeps the old verdict" 1
+grep_ok "old verdict text intact" "$STATE/screen.txt" \
+  "SETUP FAILED (twice, reproducible): course R feed unreachable / R library incomplete - tell the TA"
+grep_no "no repair section without a reason line" "$STATE/feed.log" \
+  "--- R library repair lines ---"
+nofile_ok "no repository probe without a download failure" "$STATE/curl.log"
 
 # ============================================================
 sec "damaged R package downloads (I17)"

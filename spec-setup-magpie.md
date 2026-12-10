@@ -1,8 +1,8 @@
 # setup-magpie.sh - spec (unified day-one course setup)
 
 Status: implemented in setup-magpie.sh (tests: tests/test-setup-magpie.sh,
-1333 assertions (1332 when shellcheck is absent), all green on a Linux
-x86_64 dev host). Date: 2026-11-18.
+1390 assertions (1389 when shellcheck is absent), all green on a Linux
+x86_64 dev host). Date: 2026-12-09.
 
 ## 1. Purpose
 
@@ -49,7 +49,10 @@ failure the screen names the step, the code name and the path of
   `setup-log.txt`, `.setup.lock/`, `.keepalive.pid`, downloads, the
   full-run marker `.setup-fullrun-ok`, the full-run child log
   `.setup-fullrun-child.log` (restart-signature probe input, overwritten
-  per attempt) and the handle file
+  per attempt), the readiness-gate child log
+  `.setup-gate-child.log` (the gate's probe + repair output, overwritten
+  per gate call - the reason the library is not ready lives only there,
+  6.10) and the handle file
   `.magpie-course-handle`. `~/magpie` is reserved for the clone plus
   the repo-native artifacts the repo itself produces (`renv/`,
   `output/`, ...); only the clone step ever creates it. The SAME file
@@ -140,10 +143,16 @@ failure the screen names the step, the code name and the path of
   lines (`magpie_register_caches`), and passed explicitly into every
   sandboxed child - the nono profile grants read+write in exactly
   these folders.
+- Non-transactional renv installs (I18): `RENV_CONFIG_INSTALL_TRANSACTIONAL=false`
+  rides the same channels as those two folders (rc line + spelled into
+  both sandboxed env lists), because renv 1.2.4 - the version magpie
+  pins - deletes the WHOLE project library when a single package build
+  fails its transactional rollback; non-transactional mode loses only
+  the failed package (6.10).
 - rc lines stay clean and never duplicate: `magpie_rc_newline` closes a
   missing final newline before an append, so a new export cannot merge
-  into the file's last line. Dedupe recognition is exact - the three
-  fixed variables use anchored `^export NAME=` greps, PATH entries use
+  into the file's last line. Dedupe recognition is exact - the fixed
+  variables use anchored `^export NAME=` greps, PATH entries use
   `magpie_rc_has_path` (adjacency check: only a real PATH field counts,
   comments and longer paths do not).
 - Disk guard has two tiers (from the old scripts, env-overridable,
@@ -206,11 +215,19 @@ any pin is empty or `TBD`.
     `33f1049a362f782b2f2ee81d99d110d0283047312650ce1ab7f5c9116ec9ca51`;
     `PANDOC_URL_DARWIN_X64=...x86_64-macOS.pkg` sha256
     `145a39969291a8af79fe81037be3eb6e56511f0056b4dfd562571312f0b9b7c7`.
+  - I18 R build libraries (6.4): `JPEGSRC_VERSION=9f`,
+    `JPEGSRC_URL=https://www.ijg.org/files/jpegsrc.v9f.tar.gz` sha256
+    `04705c110cb2469caa79fb71fba3d7bf834914706e9641a4589485c1f832565b`;
+    `LIBPNG_VERSION=1.6.50`,
+    `LIBPNG_URL=https://download.sourceforge.net/libpng/libpng-1.6.50.tar.gz`
+    sha256 `708f4398f996325819936d447f982e0db90b6b8212b7507e7672ea232210949a`.
 - Re-pin per asset: `curl -fsSL <url> | sha256sum` (macOS:
   `shasum -a 256`). New versions: check
   https://cran.r-project.org/bin/macosx/ (R),
   https://mac.r-project.org/tools/ (gfortran),
-  https://github.com/jgm/pandoc/releases/latest (pandoc), the GAMS CDN
+  https://github.com/jgm/pandoc/releases/latest (pandoc),
+  https://www.ijg.org/files/ (jpegsrc),
+  https://sourceforge.net/projects/libpng/files/ (libpng), the GAMS CDN
   distributions folder, and the opencode npm registry / nono releases.
 
 The TEACHER SECTION sits at the very top of the file, above the pinned
@@ -331,9 +348,28 @@ i.e. Ubuntu 20.04+ = the WSL floor).
 
 ### 6.4 Course tools - macOS
 
-Three pinned-pkg steps, each skip-if-done: gfortran (skip: the FC probe
-below), R (skip: `Rscript` >= 4.3), pandoc (skip: `pandoc` on PATH).
-gfortran detection ASKS R, it never guesses an install dir:
+Three pinned-pkg steps and one source-seed step, each skip-if-done:
+gfortran (skip: the FC probe below), R (skip: `Rscript` >= 4.3), R
+build libraries (skip: both headers under `/opt/R/<arch>`), pandoc
+(skip: `pandoc` on PATH).
+**R build libraries (I18).** `magpie_step_r_libs` seeds libjpeg +
+libpng into R's external-library home `/opt/R/<arch>` (named on the
+CRAN macOS page; R package builds search it with `-I`/`-L`, measured on
+CI) from the two pinned autotools tarballs (4): plain
+`./configure && make -j2 && sudo make install`, then
+`sudo chmod -R a+rX`. Why: CRAN's mac binary tree can lag the source
+tree, and lagged `jpeg`/`ggiraph` source builds die on headers the CLT
+does not ship - one such failure used to wipe the whole project library
+through renv 1.2.4's rollback (6.10). `qgraph` is Suggests-only in
+magpie, but the real dependency `m4fsdp` sits transitively behind
+`jpeg`, so full runs hard-need this step. Autotools only - students
+hold just the CLT (no cmake), and CI measured that a cmake-built
+libjpeg-turbo links with an `@rpath` install name that package loads
+then refuse (dlopen), while the autotools builds carry absolute install
+names that load fine. Sandbox children read the seeded tree with the
+generated profile unchanged (measured, no profile change, schema NOT
+bumped). The prefix is harness-overridable through
+`MAGPIE_R_LIBS_PREFIX`. gfortran detection ASKS R, it never guesses an install dir:
 `magpie_r_fc()` runs `R CMD config FC` in one `Rscript` call, keeps the
 first whitespace-separated token, and prints it only when it is
 executable (absolute path: `file.access(p, 1)`; a bare name is resolved
@@ -607,7 +643,8 @@ keep-alive is stopped, the gate reruns the checks inside the sandbox:
 nono run --profile magpie-profile --allow-cwd -- env MAGPIE_CHECK_ONLY=1 \
   [MAGPIE_NO_COURSE_LICENCE=1] [SDKROOT=<pinned SDK>] PATH=<texbin>:$PATH \
   MADRAT_MAINFOLDER=... \
-  RENV_PATHS_CACHE=... MAGPIE_REPORT_FILE=<original file name> \
+  RENV_PATHS_CACHE=... RENV_CONFIG_INSTALL_TRANSACTIONAL=false \
+  MAGPIE_REPORT_FILE=<original file name> \
   bash <thisfile> --check-only
 ```
 
@@ -807,7 +844,8 @@ full run not tested (course licence absent)", return 0 with no marker,
 no hour announce and no "full run start" post. What this machine can
 still prove is that start.R's entry packages load in the sandbox, so the
 readiness gate below runs IN PLACE OF the solve - same announce, same
-one repair, same `magpie_step_failed` text. The branch sits BEFORE the
+one repair, and the same gate verdict the step below reads out (honest
+about the cause, not a fixed sentence). The branch sits BEFORE the
 escape hatch below, so a CI run combining `MAGPIE_FULL_RUN=0` with the
 mode still reaches the gate instead of skipping everything - and before
 the marker short-circuit too: a machine that once solved under-claims,
@@ -823,6 +861,7 @@ wrapped in `caffeinate -is`; one sanctioned fresh-R retry below):
 ```
 (cd ~/magpie && nono run --profile magpie-profile --allow-cwd -- \
   env MADRAT_MAINFOLDER=... RENV_PATHS_CACHE=... \
+      RENV_CONFIG_INSTALL_TRANSACTIONAL=false \
       PATH=<gamsdir>:<texbin>:$PATH MAGPIE_REPORT_FILE=<original file name> \
       [SDKROOT=<pinned SDK>] \
   bash -c 'cd "$HOME/magpie" && \
@@ -864,9 +903,15 @@ hydrate can take tens of minutes, so it is announced first:
 never a silent long wait. Probe fails: exactly ONE repair, mirroring
 the `.Rprofile` bootstrap - hydrate `rmarkdown` first (only this order
 catches Rmd-file dependencies), then all, both `prompt = FALSE` - then
-re-probe. Never a second repair. Still failing:
-`magpie_step_failed "course R feed unreachable / R library incomplete -
-tell the TA"` - the STANDARD retry pass (a feed outage is often
+re-probe. Never a second repair, and one is genuinely enough: a hydrate
+with no `packages` argument is not a copy step that gives up on anything
+it cannot copy - it queries the repository and installs what it could not
+hydrate (verified against renv 1.2.4: with no reachable repository it
+prints `Resolving missing dependencies ...`, tries
+`<repo>/src/contrib/PACKAGES`, then names the packages it could not
+install). A second pass would repeat exactly those failing downloads.
+Still failing: `magpie_step_failed <the gate verdict>` (below) - the
+STANDARD retry pass (a feed outage is often
 transient; pass 2 skips the finished steps through their markers, so it
 costs one more gate run), and only pass 2's failure is the verdict.
 Either way this happens BEFORE the run is announced, so no
@@ -874,7 +919,81 @@ Either way this happens BEFORE the run is announced, so no
 cannot announce the hour twice: the marker short-circuit at the top of
 the step covers a run that already finished. No OS branches, no
 repo/env changes (the failing `bin/macosx/...` PACKAGES URL in that
-crash is benign macOS binary-tree noise). The run's own output goes to the log only - the R noise stays off the
+crash is benign macOS binary-tree noise).
+**What the gate says when it fails (I18).** Two failures that look
+identical today - a course feed nobody can reach and a library a TA has
+to look at - used to share one sentence, because the repair's own words
+were thrown away: renv reports a failed install AND STILL EXITS 0
+(verified against renv 1.2.4: `The following package(s) were not
+installed successfully: [gms]: package 'gms' is not available` with exit
+status 0), so no exit code can name the cause. The 2026-12-07 course-day
+uploads show the other half: every failing machine posted only
+"R library incomplete" - the cold-cache ones among them, while machines
+with a populated library passed the same build - so the reason never
+survives to the feed either. Three changes:
+
+- **The gate has its own child log.** `magpie_probe_r_library` and
+  `magpie_repair_r_library` `tee -a` their child into the work-dir
+  `.setup-gate-child.log` (the full run's `.setup-fullrun-child.log`
+  idiom) and return the CHILD's exit code (`${PIPESTATUS[0]}`), so the
+  screen stays clean, the setup log keeps everything, and one searchable
+  copy holds exactly this gate call (it is truncated at the gate's start -
+  a verdict can only quote the repair that produced it). The repair is no
+  longer wrapped in `suppressMessages`: renv writes its report to stdout,
+  so silencing bought nothing and hid the diagnosis.
+- **The post names the reason.** `magpie_gate_detail` picks the lines of
+  that log matching the failure words renv and R actually print (download:
+  `error downloading`, `unable to query available packages`,
+  `unable to access index`, `cannot open url`, `could not resolve`,
+  `failed to connect`, `timed out`; build: `compilation failed`,
+  `configuration failed`, `non-zero exit status`), last 5 of them, cut at
+  200 columns, and `magpie_fail` posts them under
+  `--- R library repair lines ---` (between the run renv tail and the
+  setup tail, 7) and repeats them on the screen. A positional tail cannot
+  find those lines: they sit in a flood of per-package download chatter
+  and renv's own summary is not the last thing it prints.
+- **The verdict splits.** `magpie_gate_read` reads the log once and sets
+  two globals: `MAGPIE_GATE_DETAIL` (above) and `MAGPIE_GATE_VERDICT`.
+  When the log names a download failure, the address it failed on is
+  asked again by the PARENT, outside the sandbox (`curl -m 10 -s
+  -o /dev/null <repo>`, one call, only on this path): if it answers, the
+  student's connection is not the problem and the TA verdict stands
+  verbatim (`course R feed unreachable / R library incomplete - tell the
+  TA`, because inside a sandbox a blocked path reads exactly like a dead
+  link and only a person can tell those apart); if it does not answer,
+  the verdict is `R package repository not reachable from this computer -
+  check the internet connection and try again` - a fixable network, no TA
+  needed. No download line in the log, or no address in it: the TA
+  verdict, unchanged. Either branch logs which way it decided. All three
+  gate call sites (normal, licence-free, crash-frame re-entry) use the
+  globals; they are set in the parent shell, never through a command
+  substitution, because `magpie_fail` reads the detail later in the same
+  shell. No profile change, so the profile schema is NOT bumped.
+- **One failed build no longer empties the library (I18 root cause +
+  fix).** Cold macOS machines retried "R library incomplete" forever:
+  renv 1.2.4 (the version magpie pins in its own `renv/activate.R`)
+  defaults to transactional installs - one failed package build skips
+  the staging-to-library migration and deletes the staged tree
+  (`R/graph.R` @ v1.2.4; upstream fixed this in 1.3.0, issue #2380,
+  making `hydrate()` non-transactional) - while renv still printed
+  `Successfully installed N packages` and exited 0. Measured on
+  mac-bench (`i18cold1`, and `i18r451` on the students' R 4.5.1):
+  `jpeg` and `ggiraph` resolved to source versions newer than CRAN's
+  macOS binary tree, and their builds died on `jpeglib.h`/`png.h`
+  headers the Command Line Tools do not ship - then EVERY installed
+  package was discarded, the probe's `library(lucode2)` failed, and
+  each retry rebuilt, failed the same packages and rolled back again.
+  The course therefore installs non-transactionally:
+  `RENV_CONFIG_INSTALL_TRANSACTIONAL=false` in both sandboxed env
+  lists plus the rc export (2), so one unbuildable package loses only
+  itself - the probe loads the rest, the run proceeds, and the reason
+  lines above name it for the TA. Version-independent: any platform's
+  single build failure used to trigger the same wipe. On macOS the
+  build-library step (6.4) also removes the two measured triggers at
+  the source: with seeded headers the compiles pass and `ggiraph`
+  builds (mac-bench `i18seed2`), so the repair no longer fails at all -
+  the non-transactional flag then only has to keep any FUTURE single
+  failure from wiping the library again. The run's own output goes to the log only - the R noise stays off the
 screen - but it is `tee`d into the work dir child log
 `~/setup-magpie/.setup-fullrun-child.log` so the step can grep its own
 child output for the restart signature without log-offset arithmetic.
@@ -1047,14 +1166,18 @@ Partial/failed run folders stay where they are (decision: never clean).
   reproducible): <step>` for step failures, the results list for check
   failures) + `--- last 12 run renv log lines ---` (the newest run
   folder's `log_renv.txt`, when it exists - it holds the one error the
-  console never shows, a damaged download, I17) + last 25 log lines.
+  console never shows, a damaged download, I17) + `--- R library repair
+  lines ---` (only when the readiness gate decided this failure: the few
+  lines of its child log that name the cause, 6.10, I18) + last 25 log
+  lines.
   That ORDER is the point: the cap exists because the machines that
   fail are the ones whose post may not fit through their own link, so
   the bytes are spent on the detail the reader cannot get elsewhere -
   a cut post loses the setup tail from its newest line onward (the one
   newest line itself survives inside `FAILED STEP`), never the renv
   section ahead of it. On screen, instead: `SETUP FAILED (twice, reproducible):
-  <step>`, the check results (check failures only), `  your code name:
+  <step>`, the check results (check failures only), the R library repair
+  lines (only when the gate failed, I18), `  your code name:
   <handle> - tell the TA this`, `  everything else:
   ~/setup-magpie/setup-log.txt`. No AI prompt, no `##` frame, no
   `setup-help.txt` - the code name plus the log file are what
@@ -1231,7 +1354,8 @@ profile pulled); "setup: full run start" /
 starts; the check block; "sandbox check result"; "setup: run
 finished". `setup: FAIL <step>` before every abort carries the detail
 block (system string, SDK pin decision, check results or failed step,
-the newest run's renv log tail, last 25 log lines - see 7 for what each
+the newest run's renv log tail, the R library repair lines when the gate
+failed, last 25 log lines - see 7 for what each
 is for and why they sit in that order) in the same post, capped at 3200
 bytes for the whole block (kept from the old transport: no server limit
 forces it now, and small posts stay readable in the folder). `magpie_feed_on` (URL set +
@@ -1308,8 +1432,8 @@ unless every STUB_ name in the file sits in that lock; GIT_DIR-style
 git pointers are cleared before the fixture repos are built; pinned
 block sedded to 9.9.9/fake shas; scenario
 trees cloned from one template via hardlinks; previous scratch moved
-aside with a detached background rm): 1333
-assertions (1332 without shellcheck) - syntax (bash -n, bash32
+aside with a detached background rm): 1390
+assertions (1389 without shellcheck) - syntax (bash -n, bash32
 guard on script and harness - it flags bash4+ syntax AND the 2's hard
 rules: double bracket, dollar-RANDOM, process substitution - shellcheck
 -s bash where present; a per-idiom fixture self-test pins the guard
@@ -1533,6 +1657,22 @@ child log, localized message text) earns gate + repair + the same ONE
 retry (repair heals, second session lands the marker; a second crash
 = the run verdict, never a second repair, never a probe without a
 retry left));
+gate failure detail (I18): the probe's error AND the repair's own chatter
+both land in `.setup-gate-child.log` (and still in the setup log, never on
+screen - a repair that succeeds posts nothing), the repair chatter is
+pinned off the SOURCE text as no longer silenced, one gate call per child
+log (a second gate call replaces the first repair's lines and keeps only
+its own two probes); a repair whose renv chatter names a dead repository
+FAILs with the CHILD's exit code ignored (renv exits 0 there - a stub that
+prints the reason and does not heal is what models it) and posts
+`--- R library repair lines ---` + the `error downloading` line, screens
+the same reason, and asks the address again unsandboxed: no answer there =
+the connection verdict (feed + screen, the TA sentence gone, probe URL
+recorded, probe failure logged, log tail still present, post inside the
+3200 B budget), answer there = the TA verdict verbatim with the repair
+lines still posted; build-failure chatter keeps the TA verdict and posts
+the compiler line WITHOUT any repository probe; a repair that says nothing
+renv-shaped keeps the old verdict, no repair section and no probe);
 E2E day-one green run (8 heads-ups - seven installs + the readiness
 probe announce - OK lines, rc dedupe, licence
 written, clone checked out, no `.setup-finished`, `setup-dl-*` cleaned,

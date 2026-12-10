@@ -90,6 +90,15 @@ PANDOC_SHA256_DARWIN_ARM64="33f1049a362f782b2f2ee81d99d110d0283047312650ce1ab7f5
 PANDOC_URL_DARWIN_X64="https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-x86_64-macOS.pkg"
 PANDOC_SHA256_DARWIN_X64="145a39969291a8af79fe81037be3eb6e56511f0056b4dfd562571312f0b9b7c7"
 
+# macOS R build libraries (I18, spec 6.10): the two autotools sources
+# magpie_step_r_libs seeds into /opt/R/<arch>.
+JPEGSRC_VERSION="9f"
+JPEGSRC_URL="https://www.ijg.org/files/jpegsrc.v9f.tar.gz"
+JPEGSRC_SHA256="04705c110cb2469caa79fb71fba3d7bf834914706e9641a4589485c1f832565b"
+LIBPNG_VERSION="1.6.50"
+LIBPNG_URL="https://download.sourceforge.net/libpng/libpng-1.6.50.tar.gz"
+LIBPNG_SHA256="708f4398f996325819936d447f982e0db90b6b8212b7507e7672ea232210949a"
+
 # ============================================================
 # END PINNED BLOCK
 # ============================================================
@@ -152,6 +161,12 @@ MAGPIE_DPKG_DIRS="${MAGPIE_DPKG_DIRS-/var/lib/dpkg}"
 # path automatically.
 MAGPIE_SETUP_DIR="$HOME/setup-magpie"
 MAGPIE_HANDLE_FILE="$MAGPIE_SETUP_DIR/.magpie-course-handle"
+
+# The readiness gate's child log (work dir, overwritten per gate call):
+# the probe and the repair stream here. Their reason for giving up sits
+# among hundreds of download lines, so the post cannot rely on a
+# positional log tail to carry it (I18, same lesson as the run renv log).
+MAGPIE_GATE_CHILD_LOG="$MAGPIE_SETUP_DIR/.setup-gate-child.log"
 
 # Bump when the generated magpie-profile content changes: profiles
 # written by an older script version are detected by the marker in
@@ -416,8 +431,10 @@ magpie_sys_string() {
 }
 
 # Final verdict: one screen verdict + feed post (log tail included) +
-# exit 1. No AI help block and no setup-help.txt: the student
-# sends the code name, the TA reads the feed and this machine's log.
+# exit 1. When the R library gate decided this failure, the repair lines it
+# read ride along in the post and on screen (I18). No AI help block and no
+# setup-help.txt: the student sends the code name, the TA reads the feed and
+# this machine's log.
 # Fix hints stay inside the step text (that is where the WSL/sudo hints
 # already live). $1 step text, $2 check results ("").
 magpie_fail() {
@@ -473,6 +490,13 @@ magpie_fail() {
         printf -- '--- last 12 run renv log lines ---\n'
         tail -n 12 "$renvlog" 2>/dev/null
       fi
+      if [ -n "${MAGPIE_GATE_DETAIL:-}" ]; then
+        # The R library gate's own reason (I18): renv reports a failed
+        # install and exits 0, so this is the only place the cause is
+        # written down for the reader of the feed.
+        printf -- '--- R library repair lines ---\n'
+        printf '%s\n' "$MAGPIE_GATE_DETAIL"
+      fi
       printf -- '--- last 25 log lines ---\n'
       tail -n 25 "$logfile" 2>/dev/null
     } | head -c 3200
@@ -483,6 +507,10 @@ $detail"
   magpie_say "SETUP FAILED${repro}: $step"
   if [ -n "$results" ]; then
     printf '%s\n' "$results" >&4
+  fi
+  if [ -n "${MAGPIE_GATE_DETAIL:-}" ]; then
+    # The student sees the reason too, not only that something failed.
+    printf '%s\n' "$MAGPIE_GATE_DETAIL" >&4
   fi
   if ! magpie_feed_on; then
     # Offline (or no curl): no feed for the TA to read, so the log tail
@@ -794,7 +822,9 @@ magpie_require_pins() {
     "$R_VERSION" "$R_URL_DARWIN_ARM64" "$R_SHA256_DARWIN_ARM64" \
     "$R_URL_DARWIN_X64" "$R_SHA256_DARWIN_X64" \
     "$PANDOC_VERSION" "$PANDOC_URL_DARWIN_ARM64" "$PANDOC_SHA256_DARWIN_ARM64" \
-    "$PANDOC_URL_DARWIN_X64" "$PANDOC_SHA256_DARWIN_X64"; do
+    "$PANDOC_URL_DARWIN_X64" "$PANDOC_SHA256_DARWIN_X64" \
+    "$JPEGSRC_VERSION" "$JPEGSRC_URL" "$JPEGSRC_SHA256" \
+    "$LIBPNG_VERSION" "$LIBPNG_URL" "$LIBPNG_SHA256"; do
     if [ -z "$v" ] || [ "$v" = "TBD" ]; then
       magpie_fail "script incomplete: pinned versions/checksums missing"
     fi
@@ -1223,6 +1253,14 @@ magpie_register_caches() {
     printf 'export RENV_PATHS_CACHE="%s"\n' "$RENV_PATHS_CACHE" >> "$MAGPIE_RC"
     magpie_log "RENV_PATHS_CACHE exported to $MAGPIE_RC"
   fi
+  # I18: renv 1.2.4 (the version magpie pins) rolls a failed package
+  # install back by DELETING the whole project library. Non-transactional
+  # installs keep every package that did build. Spec 6.10.
+  if ! grep -q '^export RENV_CONFIG_INSTALL_TRANSACTIONAL=' "$MAGPIE_RC" 2>/dev/null; then
+    magpie_rc_newline "$MAGPIE_RC"
+    printf 'export RENV_CONFIG_INSTALL_TRANSACTIONAL="false"\n' >> "$MAGPIE_RC"
+    magpie_log "RENV_CONFIG_INSTALL_TRANSACTIONAL exported to $MAGPIE_RC"
+  fi
 }
 
 # ---------------- course tools ----------------
@@ -1458,6 +1496,60 @@ magpie_pandoc_body() {
   command -v pandoc >/dev/null 2>&1
 }
 
+# macOS: seed R's own external-library home (/opt/R/<arch>, named on
+# the CRAN macOS page; R's package builds search it with -I/-L, measured
+# on CI) with libjpeg + libpng. CRAN mac binaries can lag the source
+# tree, and the lagged jpeg/ggiraph source builds die on headers the
+# CLT does not ship (I18, 6.10). Autotools only - no cmake: students
+# hold just the CLT, and CI measured that a cmake-built libjpeg-turbo
+# links with an @rpath install name that package loads then refuse
+# (dlopen), while these autotools builds carry absolute install names.
+magpie_r_libs_prefix() {
+  if [ -n "${MAGPIE_R_LIBS_PREFIX:-}" ]; then
+    printf '%s' "$MAGPIE_R_LIBS_PREFIX"
+  elif [ "$(uname -m)" = "arm64" ]; then
+    printf '/opt/R/arm64'
+  else
+    printf '/opt/R/x86_64'
+  fi
+}
+
+magpie_step_r_libs() {
+  prefix=$(magpie_r_libs_prefix)
+  if [ -f "$prefix/include/jpeglib.h" ] && [ -f "$prefix/include/png.h" ]; then
+    magpie_log "R build libraries: present ($prefix)"
+    return 0
+  fi
+  magpie_say_progress "R build libraries" "about 1-3 min"
+  if ! magpie_retry 3 magpie_r_libs_body; then
+    magpie_step_failed "R build libraries"
+  fi
+  magpie_say "OK: R build libraries ready"
+}
+
+magpie_r_libs_body() {
+  prefix=$(magpie_r_libs_prefix)
+  tmp="$MAGPIE_SETUP_DIR/setup-rlibs"
+  mkdir -p "$tmp" || return 1
+  magpie_download "$JPEGSRC_URL" "$tmp/jpegsrc.tar.gz" "$JPEGSRC_SHA256" || return 1
+  magpie_download "$LIBPNG_URL" "$tmp/libpng.tar.gz" "$LIBPNG_SHA256" || return 1
+  tar -xzf "$tmp/jpegsrc.tar.gz" -C "$tmp" || return 1
+  tar -xzf "$tmp/libpng.tar.gz" -C "$tmp" || return 1
+  # A failed build stays retryable: the temp tree survives for the next
+  # attempt (magpie_download re-verifies the tarballs, extraction rewrites).
+  ( cd "$tmp/jpeg-$JPEGSRC_VERSION" \
+    && ./configure --prefix="$prefix" --enable-shared >/dev/null \
+    && make -j2 >/dev/null \
+    && sudo make install >/dev/null ) || return 1
+  ( cd "$tmp/libpng-$LIBPNG_VERSION" \
+    && ./configure --prefix="$prefix" >/dev/null \
+    && make -j2 >/dev/null \
+    && sudo make install >/dev/null ) || return 1
+  sudo chmod -R a+rX "$prefix" || return 1
+  rm -rf "$tmp"
+  [ -f "$prefix/include/jpeglib.h" ] && [ -f "$prefix/include/png.h" ]
+}
+
 magpie_step_course_tools() {
   if [ "$MAGPIE_OS" = "linux" ]; then
     magpie_step_apt_tools
@@ -1465,6 +1557,7 @@ magpie_step_course_tools() {
   fi
   magpie_step_gfortran
   magpie_step_r
+  magpie_step_r_libs
   magpie_step_pandoc
 }
 
@@ -2609,6 +2702,7 @@ magpie_sandbox_gate() {
   ( cd "$HOME/magpie" && nono run --profile magpie-profile --allow-cwd -- \
     env MAGPIE_CHECK_ONLY=1 $licmode $sdkword "PATH=${texbin:+$texbin:}$PATH" \
     "MADRAT_MAINFOLDER=$MADRAT_MAINFOLDER" "RENV_PATHS_CACHE=$RENV_PATHS_CACHE" \
+    "RENV_CONFIG_INSTALL_TRANSACTIONAL=false" \
     "MAGPIE_REPORT_FILE=${MAGPIE_REPORT_FILE:-}" \
     bash "$MAGPIE_SELF" --check-only ) \
     >> "$MAGPIE_SETUP_DIR/setup-log.txt" 2>&1
@@ -2728,6 +2822,7 @@ magpie_sandboxed_run() {
   # shellcheck disable=SC2086  # $sdkword is empty or one assignment, never a list.
   printf '%s\n' "$MAGPIE_FULL_RUN_ANSWERS" | ( cd "$HOME/magpie" && magpie_caff nono run --profile magpie-profile --allow-cwd -- \
     env "MADRAT_MAINFOLDER=$MADRAT_MAINFOLDER" "RENV_PATHS_CACHE=$RENV_PATHS_CACHE" \
+    "RENV_CONFIG_INSTALL_TRANSACTIONAL=false" \
     "PATH=$1" "MAGPIE_REPORT_FILE=${MAGPIE_REPORT_FILE:-}" $sdkword \
     bash -c "$2" )
 }
@@ -2760,19 +2855,28 @@ magpie_full_run_body() {
 # then all) executes inside this probe session: the same work the run
 # would do, just run earlier, where a failure costs minutes instead
 # of an announced hour (I11: a partial library never self-heals - the
-# bootstrap only fires on an exactly-renv library).
+# bootstrap only fires on an exactly-renv library). Both gate children
+# stream into the gate child log as well as the setup log: what they
+# print is the only record of WHY the library is not ready (I18).
 magpie_probe_r_library() {
   # shellcheck disable=SC2016  # $HOME expands in the sandbox child, not here.
   magpie_sandboxed_run "$1" \
-    'cd "$HOME/magpie" && Rscript -e "suppressMessages(library(lucode2)); suppressMessages(library(gms))"'
+    'cd "$HOME/magpie" && Rscript -e "suppressMessages(library(lucode2)); suppressMessages(library(gms))"' \
+    2>&1 | tee -a "$MAGPIE_GATE_CHILD_LOG"
+  return "${PIPESTATUS[0]}"
 }
 
 # The one repair, mirroring that .Rprofile bootstrap: rmarkdown first
-# (only this order catches the Rmd-file dependencies), then all.
+# (only this order catches the Rmd-file dependencies), then all. Nothing
+# is silenced here: renv prints its reason and still exits 0 when an
+# install fails (measured, renv 1.2.4), so its words are the only evidence
+# of what went wrong, and they have to survive into the failure post (I18).
 magpie_repair_r_library() {
   # shellcheck disable=SC2016  # \$HOME expands in the sandbox child, not here.
   magpie_sandboxed_run "$1" \
-    "cd \"\$HOME/magpie\" && Rscript -e 'suppressMessages(renv::hydrate(\"rmarkdown\", prompt = FALSE)); suppressMessages(renv::hydrate(prompt = FALSE, report = FALSE))'"
+    "cd \"\$HOME/magpie\" && Rscript -e 'renv::hydrate(\"rmarkdown\", prompt = FALSE); renv::hydrate(prompt = FALSE, report = FALSE)'" \
+    2>&1 | tee -a "$MAGPIE_GATE_CHILD_LOG"
+  return "${PIPESTATUS[0]}"
 }
 
 # An interrupted R install leaves a 00LOCK-<pkg> directory inside the
@@ -2885,11 +2989,16 @@ magpie_sweep_damaged_downloads() {
 # hydrate repair, then re-probe. The hydrate can take tens of minutes,
 # so it is announced - never a silent long wait. Non-zero = library not
 # ready; the caller owns the verdict. Never more than one repair per
-# gate call.
+# gate call: one hydrate already runs the whole install itself (it queries
+# the repository and installs what it cannot hydrate), so a second pass
+# would repeat the same failing downloads (measured, renv 1.2.4). Each
+# gate call starts a fresh child log, so a verdict can only quote the
+# repair that produced it.
 magpie_r_library_ready() {
   magpie_clear_install_locks
   magpie_say_progress "R packages" "about 10-30 min, just wait"
   magpie_sweep_damaged_downloads
+  : > "$MAGPIE_GATE_CHILD_LOG"
   if magpie_probe_r_library "$1"; then
     return 0
   fi
@@ -2903,6 +3012,66 @@ magpie_r_library_ready() {
   fi
   magpie_log "R library still incomplete after the repair"
   return 1
+}
+
+# Failure words renv and R print when a package cannot be fetched
+# (measured against renv 1.2.4: "error downloading '<url>' [error code 7]",
+# "unable to query available packages from the following repositories").
+MAGPIE_GATE_NET='error downloading|unable to query available packages|unable to access index|cannot open url|could not resolve|failed to connect|timed out'
+
+# ... and when it is fetched but cannot be built. Both lists are matched
+# case-insensitively.
+MAGPIE_GATE_BUILD='compilation failed|configuration failed|non-zero exit status'
+
+# The few lines of this gate call that say why the library is still not
+# ready ("" when the child log names no reason). A positional tail cannot
+# pick them: they sit in a flood of download lines, and renv's own summary
+# is not the last thing it prints. Capped hard - the failure post has a
+# byte budget, and these lines compete with the log tail in it.
+magpie_gate_detail() {
+  if [ ! -s "$MAGPIE_GATE_CHILD_LOG" ]; then
+    return 0
+  fi
+  grep -Ei "$MAGPIE_GATE_NET|$MAGPIE_GATE_BUILD" "$MAGPIE_GATE_CHILD_LOG" \
+    2>/dev/null | tail -n 5 | cut -c 1-200
+}
+
+# Did the repository the repair tried answer OUTSIDE the sandbox? 0 = yes
+# (the connection is not the problem), 1 = it did not answer, or the child
+# log named no address to ask. Logged either way: the reader of the log has
+# to see which branch the verdict took.
+magpie_repo_answers() {
+  repo=$(printf '%s\n' "$1" | grep -Eo "https?://[^'\" ]+" | head -n 1)
+  if [ -z "$repo" ]; then
+    return 1
+  fi
+  if curl -m 10 -s -o /dev/null "$repo"; then
+    magpie_log "gate: repository $repo answers outside the sandbox - not a connection failure"
+    return 0
+  fi
+  magpie_log "gate: repository $repo unreachable from this computer"
+  return 1
+}
+
+# One gate call has failed: read its child log once and keep the lines that
+# say why, plus the verdict for the caller to fail the step with. Honest
+# about WHICH failure this is (I18): "R library incomplete" was one guess
+# for three different causes. A repository no download reached is a
+# connection the student can fix - but inside the sandbox a blocked path
+# reads the same as a dead link, so the same address is asked again
+# unsandboxed and only a no ends there. Globals, never command
+# substitutions: magpie_fail reads the detail later in this same shell.
+magpie_gate_read() {
+  MAGPIE_GATE_DETAIL=$(magpie_gate_detail)
+  MAGPIE_GATE_VERDICT="course R feed unreachable / R library incomplete - tell the TA"
+  netline=""
+  if [ -s "$MAGPIE_GATE_CHILD_LOG" ]; then
+    netline=$(grep -Ei "$MAGPIE_GATE_NET" "$MAGPIE_GATE_CHILD_LOG" 2>/dev/null \
+      | head -n 5)
+  fi
+  if [ -n "$netline" ] && ! magpie_repo_answers "$netline"; then
+    MAGPIE_GATE_VERDICT="R package repository not reachable from this computer - check the internet connection and try again"
+  fi
 }
 
 # PATH for the sandboxed solve and the readiness probe: tex bin and
@@ -2948,7 +3117,8 @@ magpie_step_full_run() {
     magpie_say "No course licence: the solve is not tested - checking the R libraries instead"
     magpie_report "setup: full run not tested (course licence absent)"
     if ! magpie_r_library_ready "$(magpie_run_path)"; then
-      magpie_step_failed "course R feed unreachable / R library incomplete - tell the TA"
+      magpie_gate_read
+      magpie_step_failed "$MAGPIE_GATE_VERDICT"
     fi
     return 0
   fi
@@ -2970,7 +3140,8 @@ magpie_step_full_run() {
   # one more gate run); the gate below this run is already a retry, so
   # it fails straight through.
   if ! magpie_r_library_ready "$runpath"; then
-    magpie_step_failed "course R feed unreachable / R library incomplete - tell the TA"
+    magpie_gate_read
+    magpie_step_failed "$MAGPIE_GATE_VERDICT"
   fi
   magpie_say "[$(magpie_now)] - full magpie run, about an hour, keep the laptop plugged in and awake"
   magpie_report "setup: full run start"
@@ -2993,7 +3164,8 @@ magpie_step_full_run() {
     # is cheap, its repair still single) before the one retry.
     magpie_log "full run: loadNamespace/getLine crash - library gate before one retry"
     if ! magpie_r_library_ready "$runpath"; then
-      magpie_fail "course R feed unreachable / R library incomplete - tell the TA"
+      magpie_gate_read
+      magpie_fail "$MAGPIE_GATE_VERDICT"
     fi
     magpie_full_run_body "$runpath" 2>&1 | tee "$childlog"
     rc=${PIPESTATUS[0]}
