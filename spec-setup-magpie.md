@@ -993,7 +993,16 @@ survives to the feed either. Three changes:
   the source: with seeded headers the compiles pass and `ggiraph`
   builds (mac-bench `i18seed2`), so the repair no longer fails at all -
   the non-transactional flag then only has to keep any FUTURE single
-  failure from wiping the library again. The run's own output goes to the log only - the R noise stays off the
+  failure from wiping the library again. Hardware-proven on
+  mac-bench (2026-12-10): with the seeded `/opt/R/arm64`, source-built
+  `jpeg`/`ggiraph` compile and load (`i18force`); with the flag off,
+  all other packages survive one forced failure that the default
+  settings lose (`i18txn`); and on a cold `ubuntu-26.04` image - the
+  students' exact build - the apt step's `-dev` list builds the whole
+  263-package library green (`i18lin1`), so no Linux additions are
+  needed: Linux survivors were wipe-class failures (or the older I17
+  signature), which the flag absorbs.
+  The run's own output goes to the log only - the R noise stays off the
 screen - but it is `tee`d into the work dir child log
 `~/setup-magpie/.setup-fullrun-child.log` so the step can grep its own
 child output for the restart signature without log-offset arithmetic.
