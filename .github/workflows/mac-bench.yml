@@ -273,6 +273,10 @@ jobs:
           du -sh "$tinytex" "$HOME/.cache/R/renv" "$HOME/.madrat" \
             > "$b/97-du.txt" 2>&1 || true
           tail -60 "$HOME/setup-magpie/setup-log.txt" > "$b/98-log-tail.txt" 2>&1 || true
+          # The gate's real compiler error lives only in this child log, not the parent one.
+          tail -400 "$HOME/setup-magpie/.setup-gate-child.log" > "$b/98b-gate-child.txt" 2>&1 || true
+          # Bounded tail of the sandboxed default run's child log, same reason.
+          tail -200 "$HOME/setup-magpie/.setup-fullrun-child.log" > "$b/98c-fullrun-child.txt" 2>&1 || true
           # What a failed or hung library gate left behind: a bounded tail
           # per run. No .lst files - their headers carry licensee and licence id.
           n=0
