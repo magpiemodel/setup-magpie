@@ -14,7 +14,10 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG GIT_CONFIG_COUNT
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT="$HERE/../setup-magpie.sh"
-RUNROOT="$HERE/../.tmp/testrun-setup"
+# MAGPIE_TEST_RUNROOT moves the scratch (tests/test-all.sh gives every
+# worker its own), MAGPIE_TEST_ONLY_FILE limits the run to the sections
+# named in that file, one exact name per line.
+RUNROOT="${MAGPIE_TEST_RUNROOT:-$HERE/../.tmp/testrun-setup}"
 # Previous scratch moves aside instantly (rename), then a detached rm
 # sweeps it while this run works. GPFS deletes cost seconds; blocking
 # on them dominated the startup.
@@ -29,9 +32,85 @@ RUNROOT=$(cd "$RUNROOT" && pwd)
 
 PASS_N=0
 FAIL_N=0
-ok() { PASS_N=$((PASS_N + 1)); printf '  ok: %s\n' "$1"; }
-no() { FAIL_N=$((FAIL_N + 1)); printf '  NOT OK: %s\n' "$1"; }
-sec() { printf '\n== %s ==\n' "$1"; }
+SKIP_N=0
+SEC_RUN=0
+SEC_OFF=0
+# Section filter: a file of exact section names, one per line (set by
+# tests/test-all.sh). Unset means run every section.
+ONLY_FILE="${MAGPIE_TEST_ONLY_FILE:-}"
+if [ -n "$ONLY_FILE" ] && [ ! -r "$ONLY_FILE" ]; then
+  echo "MAGPIE_TEST_ONLY_FILE unreadable: $ONLY_FILE" >&2
+  exit 2
+fi
+SEC=""
+SEC_ON=1
+SEC_T0=$SECONDS
+SEC_P0=0
+SEC_F0=0
+# fd 3 holds the clean stderr. A skipped section still runs its stray
+# top-level commands, and their noise would read like a failure.
+exec 3>&2
+ok() {
+  if [ "$SEC_ON" = 1 ]; then
+    PASS_N=$((PASS_N + 1))
+    printf '  ok: %s\n' "$1"
+  else
+    SKIP_N=$((SKIP_N + 1))
+  fi
+}
+no() {
+  if [ "$SEC_ON" = 1 ]; then
+    FAIL_N=$((FAIL_N + 1))
+    printf '  NOT OK: %s\n' "$1"
+  else
+    SKIP_N=$((SKIP_N + 1))
+  fi
+}
+# sec_close reports what the section just finished took: the suite runs
+# in seconds per section, so this is where a slow run is visible.
+sec_close() {
+  if [ "$SEC_ON" = 1 ] && [ -n "$SEC" ]; then
+    printf '  -- %s: %d pass, %d fail, %ds\n' "$SEC" \
+      "$((PASS_N - SEC_P0))" "$((FAIL_N - SEC_F0))" "$((SECONDS - SEC_T0))"
+  fi
+}
+sec() {
+  sec_close
+  SEC="$1"
+  SEC_P0=$PASS_N
+  SEC_F0=$FAIL_N
+  SEC_T0=$SECONDS
+  if [ -n "$ONLY_FILE" ] && ! grep -qxF -- "$1" "$ONLY_FILE"; then
+    SEC_ON=0
+    SEC_OFF=$((SEC_OFF + 1))
+    exec 2>> "$RUNROOT/skipped-stderr.txt"
+    return 0
+  fi
+  SEC_ON=1
+  SEC_RUN=$((SEC_RUN + 1))
+  exec 2>&3
+  printf '\n== %s ==\n' "$1"
+}
+# Skipped sections get one shared throwaway env, so a stray command of
+# theirs can never write into a live scenario's tree.
+skip_env() {
+  if [ ! -d "$RUNROOT/skipped" ]; then
+    mkdir -p "$RUNROOT/skipped/home" "$RUNROOT/skipped/bin" \
+      "$RUNROOT/skipped/minbin" "$RUNROOT/skipped/tmp" \
+      "$RUNROOT/skipped/state"
+  fi
+  ENV="$RUNROOT/skipped"
+  FAKE_HOME="$ENV/home"
+  FAKE_BIN="$ENV/bin"
+  STATE="$ENV/state"
+  MINBIN="$ENV/minbin"
+  TMPDIR="$ENV/tmp"
+  SRC="$ENV/magpie.sh"
+  E2E_SCRIPT="$ENV/magpie.sh"
+  RET=0
+}
+# Skipped work is not run at all: the scenario runners stop at the gate.
+skipped() { [ "$SEC_ON" != 1 ]; }
 
 grep_ok() { if grep -q -e "$3" "$2" 2>/dev/null; then ok "$1"; else no "$1 [want: $3]"; fi; }
 grep_no() { if grep -q -e "$3" "$2" 2>/dev/null; then no "$1 [unwanted: $3]"; else ok "$1"; fi; }
@@ -66,8 +145,11 @@ bash32_guard() {
   fi
 }
 
-# Bounded polls instead of fixed sleeps (2s cap, 20ms steps).
+# Bounded polls instead of fixed sleeps (2s cap, 20ms steps). A skipped
+# section waits for nothing: its cap would be spent on a file that the
+# skipped scenario never writes.
 wait_gone() {
+  skipped && return 0
   local i=0
   while [ -e "$1" ] && [ "$i" -lt 100 ]; do
     sleep 0.02
@@ -75,6 +157,7 @@ wait_gone() {
   done
 }
 wait_file() {
+  skipped && return 0
   local i=0
   while [ ! -e "$1" ] && [ "$i" -lt 100 ]; do
     sleep 0.02
@@ -919,10 +1002,24 @@ EOS
   E2E_SCRIPT="$ENV/magpie.sh"
 }
 
+# The template is built on first use: a run filtered down to the guard
+# sections never pays for stubs, hashes and the git origin.
+ensure_template() {
+  if [ -z "${TEMPLATE_BUILT:-}" ]; then
+    build_template
+    TEMPLATE_BUILT=1
+  fi
+}
+
 # Per-scenario clone of the template via hardlinks (cp -al): cheap on
 # GPFS, and safe because scenario writes only create new files, never
 # modify shipped ones. Host tools in minbin keep their exec behaviour.
 new_env() {
+  if skipped; then
+    skip_env
+    return 0
+  fi
+  ensure_template
   ENV=$(mktemp -d "$RUNROOT/env.XXXXXX")
   export ENV
   FAKE_HOME="$ENV/home"
@@ -947,6 +1044,10 @@ new_env() {
 }
 
 base_env() {
+  # Every caller is the first line of a ( ... ) subshell: for a skipped
+  # section, ending that subshell here is what keeps the script's own
+  # functions from running against a throwaway env.
+  skipped && exit 0
   export HOME="$FAKE_HOME"
   export PATH="$FAKE_BIN:$MINBIN"
   # Deterministic display and tool messages: no host locale, timezone
@@ -1069,6 +1170,11 @@ fill_pins() {
 
 # Run the real script file end to end (entry point, execs).
 run_e2e() {
+  if skipped; then
+    RET=0
+    return 0
+  fi
+  ensure_template
   (
     base_env
     if [ "$#" -gt 0 ]; then
@@ -1090,6 +1196,11 @@ script_hash() {
 
 # Source the script and run FN_BODY (unit-level). fd 4 -> screen.txt.
 run_fn() {
+  if skipped; then
+    RET=0
+    return 0
+  fi
+  ensure_template
   (
     base_env
     export MAGPIE_SOURCED=1 MAGPIE_SELF=""
@@ -1108,6 +1219,7 @@ run_fn() {
 # Tools that make the checks green (the library probe too: the stub
 # loads unless STUB_RENV_EXIT=1).
 make_tools() {
+  skipped && return 0
   cp "$STATE/binlib/gams" "$FAKE_BIN/gams"
   cp "$STATE/binlib/Rscript" "$FAKE_BIN/Rscript"
   cp "$STATE/binlib/pandoc" "$FAKE_BIN/pandoc"
@@ -1124,6 +1236,7 @@ put_nono() { cp "$STATE/binlib/nono" "$FAKE_BIN/nono"; }
 # STUB_CC_FAIL_ALL fails every link; STUB_CC_FAIL_DEFAULT fails all but
 # the link where SDKROOT equals STUB_CC_GOOD_SDK (healthy default = pass).
 put_cc() {
+  skipped && return 0
   cat > "$FAKE_BIN/cc" <<'EOS'
 #!/bin/sh
 echo "cc SDKROOT=${SDKROOT:-} $*" >> "$STATE/cc.log"
@@ -1151,6 +1264,7 @@ The installed license is valid.'
 
 # A finished install (for rerun/clone-guard tests).
 make_installed() {
+  skipped && return 0
   mkdir -p "$FAKE_HOME/.opencode/bin" "$FAKE_HOME/.nono/bin" \
     "$FAKE_HOME/.config/opencode" \
     "$FAKE_HOME/.config/nono/packages/nolabs-ai/opencode" \
@@ -1174,7 +1288,7 @@ make_installed() {
 }
 
 map_target
-build_template
+# The template builds itself on the first scenario that needs it.
 
 # ============================================================
 sec "syntax"
@@ -3067,6 +3181,7 @@ sec "9P relocation: Windows-drive copies move, native ones stay"
 # The stub answers the only stat -f call site (magpie_native_self_copy):
 # anything under /mnt is a WSL Windows mount, the fake home is ext4.
 stat_stub() {
+  skipped && return 0
   cat > "$FAKE_BIN/stat" <<'EOS'
 #!/bin/sh
 case "$*" in
@@ -5219,6 +5334,7 @@ grep_no "no renv restore step in the script" "$SCRIPT" "magpie_step_renv_restore
 grep_no "no renv restore body in the script" "$SCRIPT" "magpie_renv_restore_body"
 grep_no "no root lock branch in the script" "$SCRIPT" 'magpie/renv.lock'
 put_complete_run() {
+  skipped && return 0
   mkdir -p "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00" \
     "$FAKE_HOME/setup-magpie"
   touch "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00"/fulldata.gdx \
@@ -6330,7 +6446,9 @@ nofile_ok "no upload when feed URL is empty" "$STATE/feed_url.log"
 nofile_ok "no feed body when feed URL is empty" "$STATE/feed.log"
 
 # ============================================================
+sec_close
 printf '\n========================================\n'
+printf 'sections: %d run, %d skipped, %ds\n' "$SEC_RUN" "$SEC_OFF" "$SECONDS"
 printf 'PASS: %d   FAIL: %d\n' "$PASS_N" "$FAIL_N"
 [ "$FAIL_N" = 0 ] || exit 1
 exit 0

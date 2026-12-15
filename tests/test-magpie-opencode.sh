@@ -6,17 +6,100 @@ umask 077
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT="$HERE/../magpie-opencode.sh"
-RUNROOT="$HERE/../.tmp/testrun"
-rm -rf "$RUNROOT"
+# MAGPIE_TEST_RUNROOT moves the scratch (tests/test-all.sh gives every
+# worker its own), MAGPIE_TEST_ONLY_FILE limits the run to the sections
+# named in that file, one exact name per line.
+RUNROOT="${MAGPIE_TEST_RUNROOT:-$HERE/../.tmp/testrun}"
+# Previous scratch moves aside instantly (rename), then a detached rm
+# sweeps it: GPFS deletes cost seconds, and the workers of
+# tests/test-all.sh would otherwise block on each other.
+if [ -e "$RUNROOT" ]; then
+  TRASH="$RUNROOT.old.$$"
+  mv "$RUNROOT" "$TRASH"
+  ( rm -rf "$TRASH" >/dev/null 2>&1 & )
+fi
 mkdir -p "$RUNROOT"
 # Canonicalize: the script's cd folds ".." away, paths must match.
 RUNROOT=$(cd "$RUNROOT" && pwd)
 
 PASS_N=0
 FAIL_N=0
-ok() { PASS_N=$((PASS_N + 1)); printf '  ok: %s\n' "$1"; }
-no() { FAIL_N=$((FAIL_N + 1)); printf '  NOT OK: %s\n' "$1"; }
-sec() { printf '\n== %s ==\n' "$1"; }
+SKIP_N=0
+SEC_RUN=0
+SEC_OFF=0
+# Section filter: a file of exact section names, one per line (set by
+# tests/test-all.sh). Unset means run every section.
+ONLY_FILE="${MAGPIE_TEST_ONLY_FILE:-}"
+if [ -n "$ONLY_FILE" ] && [ ! -r "$ONLY_FILE" ]; then
+  echo "MAGPIE_TEST_ONLY_FILE unreadable: $ONLY_FILE" >&2
+  exit 2
+fi
+SEC=""
+SEC_ON=1
+SEC_T0=$SECONDS
+SEC_P0=0
+SEC_F0=0
+# fd 3 holds the clean stderr. A skipped section still runs its stray
+# top-level commands, and their noise would read like a failure.
+exec 3>&2
+ok() {
+  if [ "$SEC_ON" = 1 ]; then
+    PASS_N=$((PASS_N + 1))
+    printf '  ok: %s\n' "$1"
+  else
+    SKIP_N=$((SKIP_N + 1))
+  fi
+}
+no() {
+  if [ "$SEC_ON" = 1 ]; then
+    FAIL_N=$((FAIL_N + 1))
+    printf '  NOT OK: %s\n' "$1"
+  else
+    SKIP_N=$((SKIP_N + 1))
+  fi
+}
+# sec_close reports what the section just finished took: the suite runs
+# in seconds per section, so this is where a slow run is visible.
+sec_close() {
+  if [ "$SEC_ON" = 1 ] && [ -n "$SEC" ]; then
+    printf '  -- %s: %d pass, %d fail, %ds\n' "$SEC" \
+      "$((PASS_N - SEC_P0))" "$((FAIL_N - SEC_F0))" "$((SECONDS - SEC_T0))"
+  fi
+}
+sec() {
+  sec_close
+  SEC="$1"
+  SEC_P0=$PASS_N
+  SEC_F0=$FAIL_N
+  SEC_T0=$SECONDS
+  if [ -n "$ONLY_FILE" ] && ! grep -qxF -- "$1" "$ONLY_FILE"; then
+    SEC_ON=0
+    SEC_OFF=$((SEC_OFF + 1))
+    exec 2>> "$RUNROOT/skipped-stderr.txt"
+    return 0
+  fi
+  SEC_ON=1
+  SEC_RUN=$((SEC_RUN + 1))
+  exec 2>&3
+  printf '\n== %s ==\n' "$1"
+}
+# Skipped sections get one shared throwaway env, so a stray command of
+# theirs can never write into a live scenario's tree.
+skip_env() {
+  if [ ! -d "$RUNROOT/skipped" ]; then
+    mkdir -p "$RUNROOT/skipped/home" "$RUNROOT/skipped/bin" \
+      "$RUNROOT/skipped/state/archives" "$RUNROOT/skipped/state/binlib" \
+      "$RUNROOT/skipped/tmp"
+  fi
+  ENV="$RUNROOT/skipped"
+  FAKE_HOME="$ENV/home"
+  FAKE_BIN="$ENV/bin"
+  STATE="$ENV/state"
+  TMPDIR="$ENV/tmp"
+  RET=0
+}
+# Skipped work is not run at all: the scenario runners stop at the gate.
+skipped() { [ "$SEC_ON" != 1 ]; }
 
 grep_ok() { if grep -q "$3" "$2" 2>/dev/null; then ok "$1"; else no "$1 [want: $3]"; fi; }
 grep_no() { if grep -q "$3" "$2" 2>/dev/null; then no "$1 [unwanted: $3]"; else ok "$1"; fi; }
@@ -79,6 +162,10 @@ map_target() {
 }
 
 new_env() {
+  if skipped; then
+    skip_env
+    return 0
+  fi
   ENV=$(mktemp -d "$RUNROOT/env.XXXXXX")
   export ENV
   FAKE_HOME="$ENV/home"
@@ -269,6 +356,10 @@ EOS
 }
 
 base_env() {
+  # Every caller is the first line of a ( ... ) subshell: for a skipped
+  # section, ending that subshell here is what keeps the script's own
+  # functions from running against a throwaway env.
+  skipped && exit 0
   export HOME="$FAKE_HOME"
   export PATH="$FAKE_BIN:/usr/bin:/bin"
   export MAGPIE_RETRY_SECS=0 MAGPIE_RETRY_SECS2=0 MAGPIE_PASS_SECS=0
@@ -296,6 +387,10 @@ fill_pins() {
 
 # Run the real script file end to end (entry point, fast path, execs).
 run_e2e() {
+  if skipped; then
+    RET=0
+    return 0
+  fi
   (
     base_env
     if [ "$#" -gt 0 ]; then
@@ -308,6 +403,10 @@ run_e2e() {
 
 # Source the script and run FN_BODY (unit-level). fd 4 -> screen.txt.
 run_fn() {
+  if skipped; then
+    RET=0
+    return 0
+  fi
   (
     base_env
     export MAGPIE_SOURCED=1 MAGPIE_SELF=""
@@ -324,6 +423,7 @@ run_fn() {
 }
 
 make_installed() {
+  skipped && return 0
   mkdir -p "$FAKE_HOME/.opencode/bin" "$FAKE_HOME/.nono/bin" \
     "$FAKE_HOME/.config/opencode" \
     "$FAKE_HOME/.config/nono/packages/nolabs-ai/opencode" \
@@ -1147,7 +1247,9 @@ else
 fi
 
 # ============================================================
+sec_close
 printf '\n========================================\n'
+printf 'sections: %d run, %d skipped, %ds\n' "$SEC_RUN" "$SEC_OFF" "$SECONDS"
 printf 'PASS: %d   FAIL: %d\n' "$PASS_N" "$FAIL_N"
 [ "$FAIL_N" = 0 ] || exit 1
 exit 0

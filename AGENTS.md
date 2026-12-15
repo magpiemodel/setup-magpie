@@ -23,6 +23,9 @@ deletes the leftover junk names, best-effort.
 ## Commands
 
 ```
+bash tests/test-all.sh              # both suites, sections spread over workers
+bash tests/test-all.sh -j 4         # fewer workers (never above core count, max 8)
+bash tests/test-all.sh --only lock  # one section only, no full-suite boot
 bash tests/test-setup-magpie.sh
 bash tests/test-magpie-opencode.sh
 bash -n setup-magpie.sh             # syntax check of either script
@@ -97,6 +100,15 @@ On Linux, silence it by unpacking the static GitHub-release binary to
 - Scenario = `new_env`, then `FN_BODY='<shell run after the script is
   sourced>'` + `run_fn [VAR=value ...]`; assertions: `grep_ok/grep_no/
   ret_is/cnt_is/file_ok/nofile_ok/mode_is`, `sec` for section headers.
+- `tests/test-all.sh` runs a worker as one harness process over a slice of
+  sections: `MAGPIE_TEST_ONLY_FILE` (exact section names, one per line)
+  selects them, `MAGPIE_TEST_RUNROOT` gives it a scratch of its own. A
+  filtered section runs no scenarios and no fixtures at all (the runners
+  and the poll helpers stop at the `skipped` gate), so the per-section
+  totals of a filtered run must equal the unfiltered ones.
+- Never edit a harness while one of its runs is live: bash reads the file
+  as it executes, so the byte offsets desync and a mid-run edit surfaces
+  as a bogus syntax error. Measure a baseline from `git archive HEAD`.
 - `run_fn` exports `VAR=value` args **before** sourcing (source-time
   defaults honor them); assignments inside `FN_BODY` override afterwards.
   Harness-overridable constants: `MAGPIE_MAGPIE_URL`,
