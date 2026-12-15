@@ -162,10 +162,11 @@ MAGPIE_DPKG_DIRS="${MAGPIE_DPKG_DIRS-/var/lib/dpkg}"
 MAGPIE_SETUP_DIR="$HOME/setup-magpie"
 MAGPIE_HANDLE_FILE="$MAGPIE_SETUP_DIR/.magpie-course-handle"
 
-# The readiness gate's child log (work dir, overwritten per gate call):
-# the probe and the repair stream here. Their reason for giving up sits
-# among hundreds of download lines, so the post cannot rely on a
-# positional log tail to carry it (I18, same lesson as the run renv log).
+# The readiness gate's child log (work dir, started fresh per gate
+# cycle and delimited per pass): the probe and the repair stream here.
+# Their reason for giving up sits among hundreds of download lines, so
+# the post cannot rely on a positional log tail to carry it (I18, same
+# lesson as the run renv log).
 MAGPIE_GATE_CHILD_LOG="$MAGPIE_SETUP_DIR/.setup-gate-child.log"
 
 # Bump when the generated magpie-profile content changes: profiles
@@ -493,8 +494,14 @@ magpie_fail() {
       if [ -n "${MAGPIE_GATE_DETAIL:-}" ]; then
         # The R library gate's own reason (I18): renv reports a failed
         # install and exits 0, so this is the only place the cause is
-        # written down for the reader of the feed.
+        # written down for the reader of the feed. The compiler excerpt
+        # goes FIRST inside the section (I22): when the 3200-byte cap
+        # bites, the generic log tail below dies before the gate
+        # section, and the excerpt before that dies last of all.
         printf -- '--- R library repair lines ---\n'
+        if [ -n "${MAGPIE_GATE_EXCERPT:-}" ]; then
+          printf '%s\n' "$MAGPIE_GATE_EXCERPT"
+        fi
         printf '%s\n' "$MAGPIE_GATE_DETAIL"
       fi
       printf -- '--- last 25 log lines ---\n'
@@ -2850,18 +2857,24 @@ magpie_full_run_body() {
     'cd "$HOME/magpie" && Rscript start.R runscripts=default.R submit=direct'
 }
 
-# Load the two entry packages of the default run, sandboxed. On a
-# fresh clone magpie's project .Rprofile bootstrap (hydrate rmarkdown,
-# then all) executes inside this probe session: the same work the run
-# would do, just run earlier, where a failure costs minutes instead
-# of an announced hour (I11: a partial library never self-heals - the
-# bootstrap only fires on an exactly-renv library). Both gate children
-# stream into the gate child log as well as the setup log: what they
-# print is the only record of WHY the library is not ready (I18).
+# Load every package the default run needs, sandboxed (I21: the old
+# two-package probe passed machines whose run could not install or load
+# its own packages - measured, Lynx631 2026-12-10, four gate passes then
+# four run failures). lucode2 and gms are start.R's entry packages, the
+# rest is the measured failing set; a suppressMessages(library()) per
+# package, every unloadable one reported by name on its own marker
+# line, no installs inside the probe. On a fresh clone magpie's project
+# .Rprofile bootstrap (hydrate rmarkdown, then all) executes inside
+# this probe session: the same work the run would do, just run earlier,
+# where a failure costs minutes instead of an announced hour (I11: a
+# partial library never self-heals - the bootstrap only fires on an
+# exactly-renv library). Both gate children stream into the gate child
+# log as well as the setup log: what they print is the only record of
+# WHY the library is not ready (I18).
 magpie_probe_r_library() {
   # shellcheck disable=SC2016  # $HOME expands in the sandbox child, not here.
   magpie_sandboxed_run "$1" \
-    'cd "$HOME/magpie" && Rscript -e "suppressMessages(library(lucode2)); suppressMessages(library(gms))"' \
+    'cd "$HOME/magpie" && Rscript -e "bad <- character(0); report <- function(p, e) { cat(\"[MAGPIE-GATE-UNLOADABLE] \", p, \"\\n\", conditionMessage(e), \"\\n\", sep = \"\"); bad <<- c(bad, p) }; tryCatch(suppressMessages(library(lucode2)), error = function(e) report(\"lucode2\", e)); tryCatch(suppressMessages(library(gms)), error = function(e) report(\"gms\", e)); for (p in c(\"luplot\", \"luscale\", \"m4fsdp\", \"madrat\", \"magpie4\", \"mrcommons\", \"remulator\", \"data.table\")) { tryCatch(suppressMessages(library(p, character.only = TRUE)), error = function(e) report(p, e)) }; if (length(bad) > 0) quit(status = 1)"' \
     2>&1 | tee -a "$MAGPIE_GATE_CHILD_LOG"
   return "${PIPESTATUS[0]}"
 }
@@ -2903,6 +2916,47 @@ magpie_clear_install_locks() {
   n=$(printf '%s\n' "$locks" | awk 'END {print NR}')
   locklist=$(printf '%s\n' "$locks" | tr '\n' ' ')
   magpie_log "cleared $n stale R install lock dir(s): $locklist"
+  return 0
+}
+
+# The non-transactional install (I18's fix) introduced a failure class
+# renv cannot see: a package DIRECTORY that exists but cannot be loaded
+# (measured, Lynx631 2026-12-10: 'data.table' fails at dyn.load). renv
+# counts such a package installed and never reinstalls it, so every
+# hydrate repairs around it forever. When the probe names one, remove
+# its library directory so the next hydrate reinstalls it. Scoped as
+# strictly as the 00LOCK sweep above: parent-side, find hands its paths
+# straight to rm (-exec ... +, never the shell), and only directories
+# named exactly like a PROBED package at the platform/R-version/arch
+# level (library/<platform>/R-<version>/<arch>/<pkg>: depth 4 below
+# the library root - deeper same-named directories belong to some
+# other package's files). Names
+# the probe never reported are never touched even if some log line
+# mentions them. What is removed is named in the log, one line per
+# directory. Never fails the gate: always returns 0.
+magpie_prune_unloadable_packages() {
+  libroot="$HOME/magpie/renv/library"
+  if [ ! -d "$libroot" ] || [ ! -s "$MAGPIE_GATE_CHILD_LOG" ]; then
+    return 0
+  fi
+  # shellcheck disable=SC2086,SC2013  # word split is safe: each name is
+  # validated against a fixed list below before anything uses it.
+  for pkg in $(grep -E '^\[MAGPIE-GATE-UNLOADABLE\] ' "$MAGPIE_GATE_CHILD_LOG" 2>/dev/null \
+    | awk '{print $2}' | sort -u); do
+    case " $MAGPIE_GATE_PROBE_PKGS " in
+      *" $pkg "*) ;;
+      *) continue ;;
+    esac
+    removed=$(find "$libroot" -mindepth 4 -maxdepth 4 -type d -name "$pkg" \
+      -print -exec rm -rf {} + 2>/dev/null)
+    if [ -n "$removed" ]; then
+      while IFS= read -r pkgdir; do
+        magpie_log "pruned unloadable R package directory: $pkgdir"
+      done <<EOF
+$removed
+EOF
+    fi
+  done
   return 0
 }
 
@@ -2980,33 +3034,47 @@ magpie_sweep_damaged_downloads() {
   return 0
 }
 
-# Readiness gate: $1 = PATH for the sandboxed child. Stale install locks
+# Delimits one pass of the gate inside the child log (I22): every
+# child command of every pass is findable afterwards, so a verdict can
+# say WHERE its quoted line was produced, and the repeat loop can read
+# one pass out of the log without losing the others.
+magpie_gate_mark() {
+  printf -- '--- gate pass %s / %s ---\n' "$1" "$2" >> "$MAGPIE_GATE_CHILD_LOG"
+}
+
+# Readiness gate call: $1 = PATH for the sandboxed child, $2 = pass
+# number for the child-log delimiters (default 1). Stale install locks
 # first (they would block probe and repair alike). The announce covers
 # the tar scan below too: unlike the lock sweep, that scan grows with
 # the cache, so it must never run before "just wait". Then damaged
 # cached downloads (they block every install until gone, and the hydrate
-# below is itself a download), then probe; on failure exactly ONE
+# below is itself a download), then probe; on failure the unloadable
+# package directories named by the probe go first (renv would count
+# them installed and never reinstall them, I21), then exactly ONE
 # hydrate repair, then re-probe. The hydrate can take tens of minutes,
 # so it is announced - never a silent long wait. Non-zero = library not
 # ready; the caller owns the verdict. Never more than one repair per
-# gate call: one hydrate already runs the whole install itself (it queries
-# the repository and installs what it cannot hydrate), so a second pass
-# would repeat the same failing downloads (measured, renv 1.2.4). Each
-# gate call starts a fresh child log, so a verdict can only quote the
-# repair that produced it.
+# call: one hydrate already runs the whole install itself. Whether the
+# machine deserves ANOTHER call is the repeat loop's decision
+# (magpie_r_library_gate, I22), not this function's; it does not
+# truncate the child log either - one gate cycle is one log.
 magpie_r_library_ready() {
+  gate_pass=${2:-1}
   magpie_clear_install_locks
   magpie_say_progress "R packages" "about 10-30 min, just wait"
   magpie_sweep_damaged_downloads
-  : > "$MAGPIE_GATE_CHILD_LOG"
+  magpie_gate_mark "$gate_pass" probe
   if magpie_probe_r_library "$1"; then
     return 0
   fi
+  magpie_prune_unloadable_packages
   magpie_log "R library probe failed - one hydrate repair (rmarkdown first)"
+  magpie_gate_mark "$gate_pass" repair
   if ! magpie_repair_r_library "$1"; then
     magpie_log "R library repair failed"
     return 1
   fi
+  magpie_gate_mark "$gate_pass" reprobe
   if magpie_probe_r_library "$1"; then
     return 0
   fi
@@ -3014,14 +3082,143 @@ magpie_r_library_ready() {
   return 1
 }
 
+# The gate the steps call (I22). One repair per gate CALL stayed the
+# rule, but since I18's non-transactional fix every repair pass keeps
+# whatever compiled (measured, Lynx631 2026-12-10: the machine healed
+# only because it was rerun five times in 75 minutes), so the gate now
+# re-runs its own probe-repair-reprobe call while a pass measurably
+# improves. Progress signal: the unloadable set the RE-PROBE already
+# prints (zero extra R calls - the re-probe is part of every pass), and
+# the install-failure names the repair already prints (renv's not-
+# installed list and "failed for package 'X'" lines) from pass 2 on;
+# a pass earns the next one only when one of those sets got strictly
+# smaller. Stops at the first pass that improves nothing, at
+# MAGPIE_GATE_MAX_PASSES repairs total, and when MAGPIE_GATE_TIME_BUDGET
+# seconds are spent - a broken machine must not burn an hour in
+# silence, students close the laptop. Every extra pass announces
+# itself with what is left. The repair-exit-non-zero path never
+# repeats: it ends inside the call without a re-probe, so the signal
+# for that pass does not exist.
+magpie_r_library_gate() {
+  : > "$MAGPIE_GATE_CHILD_LOG"
+  started=$(date +%s 2>/dev/null || echo 0)
+  tprev=""
+  rprev=""
+  pass=0
+  while :
+  do
+    pass=$((pass + 1))
+    if [ "$pass" -gt 1 ]; then
+      left=$(magpie_gate_left_names "$((pass - 1))")
+      if [ -z "$left" ]; then
+        left="unknown (see the setup log)"
+      fi
+      magpie_say_progress "R packages" \
+        "repair pass $pass of at most $MAGPIE_GATE_MAX_PASSES - what is left: $left"
+    fi
+    if magpie_r_library_ready "$1" "$pass"; then
+      return 0
+    fi
+    if ! grep -qF -- "--- gate pass $pass / reprobe ---" "$MAGPIE_GATE_CHILD_LOG" 2>/dev/null; then
+      magpie_log "gate: repair pass $pass ended before the re-probe - no progress signal"
+      return 1
+    fi
+    tcur=$(magpie_gate_load_left "$pass")
+    rcur=$(magpie_gate_install_failed "$pass")
+    if [ "$pass" = 1 ]; then
+      tprev=$(magpie_gate_load_left 1 probe)
+    fi
+    improved=""
+    if [ "$(magpie_gate_set_size "$tcur")" -lt "$(magpie_gate_set_size "$tprev")" ]; then
+      improved="fewer packages fail to load"
+    elif [ "$pass" -gt 1 ] && [ -n "$rprev" ] && [ -n "$rcur" ] \
+    && [ "$(magpie_gate_set_size "$rcur")" -lt "$(magpie_gate_set_size "$rprev")" ]; then
+      improved="fewer packages failed to install"
+    fi
+    left=$(printf '%s\n' "$tcur" | tr '\n' ' ')
+    if [ -z "$left" ]; then
+      left="unknown (see the setup log)"
+    fi
+    if [ -z "$improved" ]; then
+      magpie_log "gate: repair pass $pass improved nothing (left: $left) - stopping"
+      return 1
+    fi
+    if [ "$pass" -ge "$MAGPIE_GATE_MAX_PASSES" ]; then
+      magpie_log "gate: repair cap $MAGPIE_GATE_MAX_PASSES reached (left: $left) - stopping"
+      return 1
+    fi
+    now=$(date +%s 2>/dev/null || echo 0)
+    if [ $((now - started)) -ge "$MAGPIE_GATE_TIME_BUDGET" ]; then
+      magpie_log "gate: time budget ${MAGPIE_GATE_TIME_BUDGET}s spent (left: $left) - stopping"
+      return 1
+    fi
+    magpie_log "gate: repair pass $pass $improved - repeating (left: $left)"
+    tprev="$tcur"
+    rprev="$rcur"
+  done
+}
+
 # Failure words renv and R print when a package cannot be fetched
 # (measured against renv 1.2.4: "error downloading '<url>' [error code 7]",
 # "unable to query available packages from the following repositories").
 MAGPIE_GATE_NET='error downloading|unable to query available packages|unable to access index|cannot open url|could not resolve|failed to connect|timed out'
 
-# ... and when it is fetched but cannot be built. Both lists are matched
-# case-insensitively.
-MAGPIE_GATE_BUILD='compilation failed|configuration failed|non-zero exit status'
+# ... and when it is fetched but cannot be built or loaded. Both lists
+# are matched case-insensitively. "namespace load failed" is the
+# non-transactional install's own signature (measured, Lynx631
+# 2026-12-10: "package or namespace load failed for 'data.table' in
+# dyn.load(...)" - a directory renv counts installed forever).
+MAGPIE_GATE_BUILD='compilation failed|configuration failed|non-zero exit status|namespace load failed'
+
+# Packages the readiness probe loads and the unloadable-prune allow
+# list (I21): the entry packages of the default run, plus every package
+# a measured run could not install or load (Lynx631: fixDeps failed on
+# the seven, the run itself died loading data.table). Probe and prune
+# must agree on this exact set.
+MAGPIE_GATE_PROBE_PKGS="lucode2 gms luplot luscale m4fsdp madrat magpie4 mrcommons remulator data.table"
+
+# Bounded repeat repair (I22): repairs per gate cycle, and the seconds
+# the cycle may take on top of the cap. Three because the measured
+# machine cleared five failing compiles across exactly that many
+# persistent passes, and every later rerun changed less; the budget
+# starts below two announced passes' worth of the promised "10-30 min"
+# so the loop, not a hung single pass, is what the budget guards.
+MAGPIE_GATE_MAX_PASSES="${MAGPIE_GATE_MAX_PASSES:-3}"
+MAGPIE_GATE_TIME_BUDGET="${MAGPIE_GATE_TIME_BUDGET:-2400}"
+
+# The lines of one child-log section (a pass's phase window) that name
+# packages: magpie_gate_load_left = still unloadable after the pass's
+# repair (what the probe reported), magpie_gate_install_failed = what
+# the repair could not install. Both return sorted unique names - the
+# sets the repeat loop compares between passes (I22).
+magpie_gate_section() {
+  awk -v want="--- gate pass $1 / $2 ---" \
+    '/^--- gate pass [0-9]+ \/ (probe|repair|reprobe) ---$/ { on = ($0 == want); next } on { print }' \
+    "$MAGPIE_GATE_CHILD_LOG" 2>/dev/null
+}
+
+magpie_gate_load_left() {
+  magpie_gate_section "$1" "${2:-reprobe}" \
+    | sed -n 's/^\[MAGPIE-GATE-UNLOADABLE\] \([^ ]*\).*/\1/p' | sort -u
+}
+
+magpie_gate_install_failed() {
+  {
+    magpie_gate_section "$1" repair \
+      | grep -Eio "failed for package '[^']+'|installation of package '[^']+'" \
+      | sed "s/.*'\([^']*\)'.*/\1/"
+    magpie_gate_section "$1" repair \
+      | sed -n 's/^- \[\([^]]*\)\]:.*/\1/p'
+  } | sort -u
+}
+
+magpie_gate_set_size() {
+  printf '%s\n' "$1" | grep -c . || true
+}
+
+magpie_gate_left_names() {
+  magpie_gate_load_left "$1" | tr '\n' ' ' | sed 's/ $//'
+}
 
 # The few lines of this gate call that say why the library is still not
 # ready ("" when the child log names no reason). A positional tail cannot
@@ -3034,6 +3231,30 @@ magpie_gate_detail() {
   fi
   grep -Ei "$MAGPIE_GATE_NET|$MAGPIE_GATE_BUILD" "$MAGPIE_GATE_CHILD_LOG" \
     2>/dev/null | tail -n 5 | cut -c 1-200
+}
+
+# The compiler's reason sits ABOVE the summary lines the detail picks
+# (I22), so the post additionally carries a bounded excerpt around the
+# FIRST failing build in this cycle's child log: up to 15 lines before
+# that line, included, cut to 200 columns like every other posted
+# line. Student home folders are masked on the way out - the post must
+# not carry more about the machine than it already does.
+magpie_gate_build_excerpt() {
+  if [ ! -s "$MAGPIE_GATE_CHILD_LOG" ]; then
+    return 0
+  fi
+  n=$(grep -nEi -m 1 "$MAGPIE_GATE_BUILD" "$MAGPIE_GATE_CHILD_LOG" 2>/dev/null \
+    | head -n 1 | cut -d: -f1)
+  case "$n" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  from=$((n - 15))
+  if [ "$from" -lt 1 ]; then
+    from=1
+  fi
+  sed -n "${from},${n}p" "$MAGPIE_GATE_CHILD_LOG" \
+    | sed -e 's|/Users/[^/ ]*|/Users/<user>|g' -e 's|/home/[^/ ]*|/home/<user>|g' \
+    | cut -c 1-200
 }
 
 # Did the repository the repair tried answer OUTSIDE the sandbox? 0 = yes
@@ -3063,6 +3284,7 @@ magpie_repo_answers() {
 # substitutions: magpie_fail reads the detail later in this same shell.
 magpie_gate_read() {
   MAGPIE_GATE_DETAIL=$(magpie_gate_detail)
+  MAGPIE_GATE_EXCERPT=$(magpie_gate_build_excerpt)
   MAGPIE_GATE_VERDICT="course R feed unreachable / R library incomplete - tell the TA"
   netline=""
   if [ -s "$MAGPIE_GATE_CHILD_LOG" ]; then
@@ -3112,11 +3334,12 @@ magpie_step_full_run() {
     # The licence, not the flag, keeps the solve away: the free demo
     # licence cannot run the course model. What this machine can still
     # prove is that start.R's entry packages load in the sandbox, so the
-    # readiness gate runs - same announce, same repair, same failure -
+    # readiness gate runs - same announce, same bounded repair passes,
+    # same failure -
     # and the hour is never promised.
     magpie_say "No course licence: the solve is not tested - checking the R libraries instead"
     magpie_report "setup: full run not tested (course licence absent)"
-    if ! magpie_r_library_ready "$(magpie_run_path)"; then
+    if ! magpie_r_library_gate "$(magpie_run_path)"; then
       magpie_gate_read
       magpie_step_failed "$MAGPIE_GATE_VERDICT"
     fi
@@ -3139,7 +3362,7 @@ magpie_step_full_run() {
   # pass (pass 2 skips the done steps through their markers, so it costs
   # one more gate run); the gate below this run is already a retry, so
   # it fails straight through.
-  if ! magpie_r_library_ready "$runpath"; then
+  if ! magpie_r_library_gate "$runpath"; then
     magpie_gate_read
     magpie_step_failed "$MAGPIE_GATE_VERDICT"
   fi
@@ -3161,9 +3384,10 @@ magpie_step_full_run() {
     # the frame names are greppable - the message text is localized
     # (observed in German). The gate proved gms loads before the run,
     # so the run itself broke the library: gate once more (its probe
-    # is cheap, its repair still single) before the one retry.
+    # is cheap; its repairs stay bounded like every other gate cycle)
+    # before the one retry.
     magpie_log "full run: loadNamespace/getLine crash - library gate before one retry"
-    if ! magpie_r_library_ready "$runpath"; then
+    if ! magpie_r_library_gate "$runpath"; then
       magpie_gate_read
       magpie_fail "$MAGPIE_GATE_VERDICT"
     fi

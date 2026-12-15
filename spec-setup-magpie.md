@@ -844,7 +844,7 @@ full run not tested (course licence absent)", return 0 with no marker,
 no hour announce and no "full run start" post. What this machine can
 still prove is that start.R's entry packages load in the sandbox, so the
 readiness gate below runs IN PLACE OF the solve - same announce, same
-one repair, and the same gate verdict the step below reads out (honest
+bounded repeat repair, and the same gate verdict the step below reads out (honest
 about the cause, not a fixed sentence). The branch sits BEFORE the
 escape hatch below, so a CI run combining `MAGPIE_FULL_RUN=0` with the
 mode still reaches the gate instead of skipping everything - and before
@@ -889,8 +889,13 @@ laptop plugged in and awake" (a first run restarts R once - see below) -
 but only AFTER the readiness gate below has proven the library loads.
 **Readiness gate (I11).** Before that announce, sandboxed probe (same
 nono invocation and env as the run, helper `magpie_sandboxed_run`):
-`cd ~/magpie && Rscript -e 'suppressMessages(library(lucode2));
-suppressMessages(library(gms))'`. On a fresh clone the project
+`cd ~/magpie` and one `suppressMessages(library(x))` per package of
+`MAGPIE_GATE_PROBE_PKGS` (I21, below), every unloadable package
+reported by name on a `[MAGPIE-GATE-UNLOADABLE] <pkg>` line, no
+installs inside the probe. The old two-package probe
+(`lucode2`, `gms`) PASSED all four Lynx631 runs of 2026-12-10 whose
+full run then failed its own `fixDeps` - certifying only the entry
+packages proved the wrong thing (I21). On a fresh clone the project
 `.Rprofile` bootstrap (hydrate rmarkdown, then all) executes INSIDE
 this probe session - the probe does not replace the initial hydration,
 it runs it earlier, where a failure costs minutes, not an announced
@@ -900,16 +905,52 @@ piamenv rescue only below 0.5.5 - and `start.R` then dies 7 s in on a
 `gms::getLine` prompt: `loadNamespace ... no package 'gms'`). The
 hydrate can take tens of minutes, so it is announced first:
 `magpie_say_progress "R packages" "about 10-30 min, just wait"` -
-never a silent long wait. Probe fails: exactly ONE repair, mirroring
-the `.Rprofile` bootstrap - hydrate `rmarkdown` first (only this order
-catches Rmd-file dependencies), then all, both `prompt = FALSE` - then
-re-probe. Never a second repair, and one is genuinely enough: a hydrate
-with no `packages` argument is not a copy step that gives up on anything
-it cannot copy - it queries the repository and installs what it could not
-hydrate (verified against renv 1.2.4: with no reachable repository it
-prints `Resolving missing dependencies ...`, tries
+never a silent long wait. Probe fails: the unloadable directories the
+probe named are pruned first (I21, below), then exactly ONE repair per
+gate CALL, mirroring the `.Rprofile` bootstrap - hydrate `rmarkdown`
+first (only this order catches Rmd-file dependencies), then all, both
+`prompt = FALSE` - then re-probe. One repair per call is genuinely
+enough in itself: a hydrate with no `packages` argument is not a copy
+step that gives up on anything it cannot copy - it queries the
+repository and installs what it could not hydrate (verified against
+renv 1.2.4: with no reachable repository it prints
+`Resolving missing dependencies ...`, tries
 `<repo>/src/contrib/PACKAGES`, then names the packages it could not
-install). A second pass would repeat exactly those failing downloads.
+install). The pre-I18 conclusion drawn from that, "never a second
+repair - a second pass would repeat exactly those failing downloads",
+no longer holds once installs are non-transactional (I18, below):
+every pass KEEPS whatever compiled, and the gate exploits that with a
+bounded repeat loop.
+**Bounded repeat repair (I22).** The steps call the gate through
+`magpie_r_library_gate`, which repeats the probe-repair-reprobe call
+above while each pass measurably improves. One repeat cycle shares ONE
+child log: it is truncated once per CYCLE (not per pass), and every
+child command of every pass is delimited by a
+`--- gate pass <n> / <probe|repair|reprobe> ---` marker line - a
+verdict can quote any pass, and the last-5 detail below naturally
+quotes the pass closest to the failure. Progress signal, derived from
+text the pass already prints (zero extra R calls - the re-probe is
+part of every call): the set of packages the re-probe still reports
+unloadable, and from pass 2 on the install-failure names the repair
+prints (renv's not-installed entries and `failed for package 'X'`
+lines - mostly dependency packages, so that set can shrink while the
+load set only catches up - which is why the load set alone is not the
+whole signal). A pass earns the next one only when one of the two
+sets became STRICTLY smaller than the previous pass's; the first pass
+that improves nothing ends the loop, as do the hard caps:
+`MAGPIE_GATE_MAX_PASSES=3` repairs per cycle (measured, Lynx631: five
+failing source compiles cleared across exactly three persistent
+reruns, every later rerun changing less) and
+`MAGPIE_GATE_TIME_BUDGET=2400` s per cycle - a number starts below two
+announced passes' worth of the promised "10-30 min", because many
+students simply close the laptop rather than watch a "just wait" line
+forever (17 corpus uploads end mid-run with no report). The budget
+caps the loop, not a hung pass: no portable per-command timeout exists
+on macOS, and one long pass was already the accepted worst case. A
+repair exiting non-zero never repeats: that path ends inside the call
+without a re-probe, so its progress signal does not exist. Every extra
+pass announces itself and names what is left:
+`repair pass <n> of at most 3 - what is left: <packages>`.
 Still failing: `magpie_step_failed <the gate verdict>` (below) - the
 STANDARD retry pass (a feed outage is often
 transient; pass 2 skips the finished steps through their markers, so it
@@ -920,6 +961,38 @@ cannot announce the hour twice: the marker short-circuit at the top of
 the step covers a run that already finished. No OS branches, no
 repo/env changes (the failing `bin/macosx/...` PACKAGES URL in that
 crash is benign macOS binary-tree noise).
+**Probe and prune: the library the run needs (I21).** The gate
+certifies what the RUN loads, not just what start.R loads first. The
+probe loads the entry packages `lucode2` and `gms` plus the measured
+failing set `luplot`, `luscale`, `m4fsdp`, `madrat`, `magpie4`,
+`mrcommons`, `remulator`, `data.table` - the seven fixDeps could not
+install and the one whose `dyn.load` killed the run itself on Lynx631
+(2026-12-10); one `suppressMessages(library(x))` per package is cheap
+(loading, not compiling), and no package on that list is optional for
+the default run. The set is ONE constant, `MAGPIE_GATE_PROBE_PKGS`, so
+probe and prune can never drift apart. A non-transactional install
+leaves a class renv cannot see: a package DIRECTORY that exists but
+cannot be loaded counts as installed forever and is never reinstalled -
+each hydrate then repairs around it in vain. So a failing probe first
+runs `magpie_prune_unloadable_packages`: it removes the library
+directory of every package the probe just named unloadable, and the
+next hydrate reinstalls it. Scoped as strictly as the 00LOCK sweep:
+unsandboxed in the PARENT, `find` hands its paths straight to `rm`
+(`-exec ... +`, never a shell re-read), symlinks are never followed,
+and only directories named exactly like a probed package at the depth
+of real package directories (`library/<platform>/R-<version>/<arch>/`)
+are removed - deeper same-named directories belong to other packages,
+and names the probe did not report are never touched even if a log
+line mentions them. Each removal is one log line; nothing goes to the
+screen (the next pass announces what is left). The wider probe does not
+move the TA verdict: every probed package is one the run needs, so a
+library that loads its entry packages but cannot load the run's own
+gets exactly the verdict split below prescribes (no download failure
+named: tell the TA). Like the lock sweep this runs in the PARENT:
+`magpie-profile.json` is unchanged and the profile schema is NOT
+bumped - the wider probe is an existing sandbox child reading already
+granted paths, and the prune deletes inside `~/magpie/renv/library`
+from the parent, where the lock sweep already deletes.
 **What the gate says when it fails (I18).** Two failures that look
 identical today - a course feed nobody can reach and a library a TA has
 to look at - used to share one sentence, because the repair's own words
@@ -937,8 +1010,10 @@ survives to the feed either. Three changes:
   `.setup-gate-child.log` (the full run's `.setup-fullrun-child.log`
   idiom) and return the CHILD's exit code (`${PIPESTATUS[0]}`), so the
   screen stays clean, the setup log keeps everything, and one searchable
-  copy holds exactly this gate call (it is truncated at the gate's start -
-  a verdict can only quote the repair that produced it). The repair is no
+  copy holds exactly this gate cycle (I22: truncated once per cycle, not per
+  pass - every pass delimits itself with a marker line, so a verdict can
+  still name the reason of any pass and the last-5 rule quotes the pass
+  closest to the failure). The repair is no
   longer wrapped in `suppressMessages`: renv writes its report to stdout,
   so silencing bought nothing and hid the diagnosis.
 - **The post names the reason.** `magpie_gate_detail` picks the lines of
@@ -946,12 +1021,25 @@ survives to the feed either. Three changes:
   `error downloading`, `unable to query available packages`,
   `unable to access index`, `cannot open url`, `could not resolve`,
   `failed to connect`, `timed out`; build: `compilation failed`,
-  `configuration failed`, `non-zero exit status`), last 5 of them, cut at
+  `configuration failed`, `non-zero exit status`, and - the
+  non-transactional install's own signature (measured, Lynx631: `package
+  or namespace load failed for 'data.table' in dyn.load(...)`) -
+  `namespace load failed`), last 5 of them, cut at
   200 columns, and `magpie_fail` posts them under
   `--- R library repair lines ---` (between the run renv tail and the
   setup tail, 7) and repeats them on the screen. A positional tail cannot
   find those lines: they sit in a flood of per-package download chatter
   and renv's own summary is not the last thing it prints.
+  The summary lines alone still hide the compiler's reason, which sits
+  ABOVE them (I22): the section also carries `magpie_gate_build_excerpt` -
+  up to 15 lines before and including the FIRST failing build of the cycle
+  log, posted first inside the section, each line cut to 200 columns with
+  home folders masked (`/Users/<user>`, `/home/<user>`), so the post
+  carries no more about the machine than it already did. Section order is
+  priority under the 3200-byte post budget (7): the gate section sits
+  before the generic `--- last 25 log lines ---` tail, and the excerpt
+  before the summary lines inside it, so the compiler excerpt outlives
+  the tail when the cap bites; the screen keeps only the short summary.
 - **The verdict splits.** `magpie_gate_read` reads the log once and sets
   two globals: `MAGPIE_GATE_DETAIL` (above) and `MAGPIE_GATE_VERDICT`.
   When the log names a download failure, the address it failed on is

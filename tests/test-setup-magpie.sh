@@ -311,20 +311,35 @@ case "$*" in
   *"library(lucode2)"*)
     # The library load test (the nono replay marks sandbox children):
     # scripted by STUB_PROBE_FAILS, broken by a crashing run, healed
-    # by a done repair; the unsandboxed check answers STUB_RENV_EXIT.
+    # by a done repair; STUB_PROBE_SEQ scripts PER-CALL unloadable
+    # name lists (|-separated fields, empty field = loads) so gate
+    # passes can show measured progress across probes (I22); the
+    # unsandboxed check answers STUB_RENV_EXIT. A failing probe
+    # reports unloadable packages exactly like the real one does.
+    probe_fail() {
+      for pk in $1; do
+        echo "[MAGPIE-GATE-UNLOADABLE] $pk"
+      done
+      echo "Error in loadNamespace(t, c('gms', 'getLine')):" >&2
+      echo "  there is no package called 'gms'" >&2
+      exit 1
+    }
     if [ -n "${MAGPIE_SANDBOX_CHILD:-}" ]; then
       if [ -f "$STATE/lib_healed" ]; then exit 0; fi
       if [ -f "$STATE/lib_broken" ]; then
-        echo "Error in loadNamespace(t, c('gms', 'getLine')):" >&2
-        echo "  there is no package called 'gms'" >&2
-        exit 1
+        probe_fail "gms"
       fi
       c="$STATE/probe_count"; n=$(cat "$c" 2>/dev/null || echo 0)
       n=$((n + 1)); echo "$n" > "$c"
+      if [ -n "${STUB_PROBE_SEQ:-}" ]; then
+        names=$(printf '%s\n' "$STUB_PROBE_SEQ" | cut -d'|' -f"$n")
+        if [ -n "$names" ]; then
+          probe_fail "$names"
+        fi
+        exit 0
+      fi
       if [ "$n" -le "${STUB_PROBE_FAILS:-0}" ]; then
-        echo "Error in loadNamespace(t, c('gms', 'getLine')):" >&2
-        echo "  there is no package called 'gms'" >&2
-        exit 1
+        probe_fail "gms"
       fi
       exit 0
     fi
@@ -353,6 +368,11 @@ case "$*" in
           ;;
         heal)
           echo "REPAIRNOISE - error downloading 'https://cloud.r-project.org/src/contrib/PACKAGES' [error code 7]"
+          # A hydrate pass that keeps what it installed prints this while
+          # working (I22's progress diagnostic class); the update prompt
+          # answer y can additionally restart R at the very end (6.10).
+          echo "Installing 100.0 packages ... installing from cache ..."
+          echo "Restarting R after finishing all remaining packages."
           ;;
       esac
       if [ "${STUB_HYDRATE_EXIT:-0}" != "0" ]; then
@@ -900,6 +920,7 @@ _magpie_env_lock() {
   unset MAGPIE_SANDBOX_CHILD HU_API_KEY
   unset MAGPIE_LIC_MISSING MAGPIE_PKG_GDIR MAGPIE_REPORT_SEQ
   unset MAGPIE_GATE_DETAIL MAGPIE_GATE_VERDICT MAGPIE_GATE_CHILD_LOG
+  unset MAGPIE_GATE_MAX_PASSES MAGPIE_GATE_TIME_BUDGET MAGPIE_GATE_EXCERPT
   unset MAGPIE_SETUP_VERSION MAGPIE_FAIL_POSTED MAGPIE_HANDLE
   unset MAGPIE_REPORT_FILE
   unset MAGPIE_DISK_WARN_GB MAGPIE_DISK_ABORT_GB
@@ -922,6 +943,7 @@ _magpie_env_lock() {
   unset STUB_ID_ROOT STUB_INSTALLER_FAIL STUB_MAKE_FAIL
   unset STUB_NONO_GATE_EXIT STUB_NONO_PULL_FAILS STUB_NONO_PULL_WRONG_VER
   unset STUB_NONO_VALIDATE_ERR STUB_NONO_VALIDATE_EXIT STUB_PROBE_FAILS
+  unset STUB_PROBE_SEQ
   unset STUB_RENV_EXIT STUB_R_OLD STUB_SUDO_AS_ROOT STUB_SUDO_N_OK
   unset STUB_SUDO_V_FAILS STUB_TINYTEX_ROOT STUB_TINYTEX_VERSION
   unset STUB_XCODE_SELECT
@@ -3977,8 +3999,8 @@ make_tools
 put_nono
 mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
 FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
-magpie_r_library_ready "$PATH" || true
-magpie_r_library_ready "$PATH" || true' \
+magpie_r_library_gate "$PATH" || true
+magpie_r_library_gate "$PATH" || true' \
   run_fn STUB_PROBE_FAILS=99 STUB_HYDRATE_NOISE=net
 grep_ok "gate child log exists after two gate calls" \
   "$FAKE_HOME/setup-magpie/.setup-gate-child.log" "REPAIRNOISE"
@@ -4081,6 +4103,207 @@ grep_ok "old verdict text intact" "$STATE/screen.txt" \
 grep_no "no repair section without a reason line" "$STATE/feed.log" \
   "--- R library repair lines ---"
 nofile_ok "no repository probe without a download failure" "$STATE/curl.log"
+
+# ============================================================
+sec "gate repeat repair, load probe and build excerpt (I21/I22)"
+# ============================================================
+# One repair per gate call was justified before the I18 non-transactional
+# fix. Measured on Lynx631 (2026-12-10) the machine healed only by being
+# rerun five times, because each install pass now keeps whatever compiled -
+# so the gate repeats its single-repair call while the pass measurably
+# improves, capped at three repairs and a wall-clock budget. The probe
+# loads every package the default run needs (the old two-package probe
+# passed four runs that then failed their own installs), directories the
+# probe cannot load are pruned before the next hydrate (renv counts them
+# installed forever), and the failure post shows the compiler output
+# around the first failing build, not only its summary line.
+# Pin: the probe loads the measured run packages.
+grep_ok "probe covers magpie4" "$SCRIPT" '"magpie4'
+grep_ok "probe covers data.table" "$SCRIPT" '"data.table'
+# One constant spells the set for the probe AND the prune allow list.
+grep_ok "gate package list is the measured set" "$SCRIPT" \
+  'MAGPIE_GATE_PROBE_PKGS="lucode2 gms luplot luscale m4fsdp madrat magpie4 mrcommons remulator data.table"'
+# A run package alone fails the gate, while lucode2/gms load fine: the
+# old two-package probe passed the gate and let the hour be announced
+# on exactly this machine state (four measured runs).
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_SEQ='magpie4|magpie4|' STUB_HYDRATE_NOISE=build
+ret_is "a run package alone fails the gate" 1
+grep_no "the hour is never announced over a broken run library" "$STATE/screen.txt" \
+  "about an hour"
+grep_ok "TA verdict for the unloadable run package" "$STATE/screen.txt" \
+  "course R feed unreachable / R library incomplete - tell the TA"
+# Repeat repair earned: pass 1 cuts the unloadable set in half, so pass
+# 2 runs, its probe loads everything, and the run proceeds.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn STUB_PROBE_SEQ='magpie4 data.table|data.table||' STUB_HYDRATE_NOISE=build
+ret_is "a halving unloadable set earns pass 2 and heals" 0
+grep_ok "pass 2 announces itself and names what is left" "$STATE/screen.txt" \
+  "repair pass 2 of at most 3 - what is left: data.table"
+grep_ok "repeat decision logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "gate: repair pass 1"
+file_ok "marker written (after repeated repair)" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+grep_ok "finished fed (after repeated repair)" "$STATE/feed.log" "setup: full run finished"
+# A pass naming the same unloadables as before improved nothing: the
+# loop stops there; the single gate call stays one repair deep.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn STUB_PROBE_SEQ='magpie4|magpie4||' STUB_HYDRATE_NOISE=build \
+  MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+ret_is "an unimproving pass stops the loop" 1
+cnt_is "unimproving: one repair" "renv::hydrate" "$STATE/rscript.log" 1
+cnt_is "unimproving: probe and re-probe only" "library(gms)" "$STATE/rscript.log" 2
+grep_ok "no-progress stop logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "improved nothing"
+# The hard cap: steady progress still ends at three repairs total, and
+# every extra pass announced itself by name along the way.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn \
+  STUB_PROBE_SEQ='data.table magpie4 mrcommons gms|magpie4 mrcommons gms|magpie4 mrcommons gms|mrcommons gms|mrcommons gms|gms|' \
+  STUB_HYDRATE_NOISE=build \
+  MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+ret_is "steady progress still stops at the cap" 1
+cnt_is "cap: three repairs total" "renv::hydrate" "$STATE/rscript.log" 3
+cnt_is "cap: six probes" "library(gms)" "$STATE/rscript.log" 6
+grep_ok "cap announce names the pass" "$STATE/screen.txt" \
+  "repair pass 3 of at most 3 - what is left: gms mrcommons"
+grep_ok "cap stop logged" "$FAKE_HOME/setup-magpie/setup-log.txt" "repair cap 3"
+# The child log survives all passes of the cycle: each pass delimits
+# itself with a marker, so a verdict can still name the reason of any
+# pass (the detail picks the last matches - the pass closest to the
+# failure) and the gate cycle, not the pass, owns the truncation.
+grep_ok "third pass delimited in the child log" \
+  "$FAKE_HOME/setup-magpie/.setup-gate-child.log" "--- gate pass 3 / reprobe ---"
+grep_ok "verdict still names the build failure" "$STATE/feed.log" \
+  "compilation failed for package"
+# The wall-clock cap: an improving pass may NOT open another one once
+# the budget is spent - a broken machine must not burn an hour in
+# silence while students watch a "just wait" line.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_GATE_TIME_BUDGET=0
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_SEQ='magpie4 data.table|data.table||' STUB_HYDRATE_NOISE=build
+ret_is "a spent time budget stops the repeat even when improving" 1
+cnt_is "budget stop: one repair only" "renv::hydrate" "$STATE/rscript.log" 1
+grep_ok "budget stop logged" "$FAKE_HOME/setup-magpie/setup-log.txt" "time budget"
+# The prune (I21): a directory renv counts installed but the probe
+# cannot load is removed, so the NEXT hydrate reinstalls it. Safety
+# contract as strict as the 00LOCK sweep's: exact library placement,
+# probe-named packages only, symlinks never followed.
+new_env
+mkdir -p "$FAKE_HOME/setup-magpie"
+libdir="$FAKE_HOME/magpie/renv/library/linux-ubuntu-resolute/R-4.5/x86_64-pc-linux-gnu"
+mkdir -p "$libdir/data.table" "$libdir/gms" \
+  "$libdir/gms/data.table" "$libdir/x86_64-other" "$libdir/evil" \
+  "$ENV/outside-target"
+touch "$libdir/data.table/DESCRIPTION" "$libdir/gms/DESCRIPTION" \
+  "$libdir/gms/data.table/inner.txt" "$ENV/outside-target/precious.txt"
+ln -s "$ENV/outside-target" "$libdir/x86_64-other/data.table"
+printf '%s\n' "[MAGPIE-GATE-UNLOADABLE] data.table" "  package or namespace load failed for 'data.table' in dyn.load(...):" \
+  "[MAGPIE-GATE-UNLOADABLE] evil" "some line without a marker" > \
+  "$FAKE_HOME/setup-magpie/.setup-gate-child.log"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_prune_unloadable_packages' run_fn
+ret_is "prune never fails the caller" 0
+nofile_ok "unloadable package directory removed" "$libdir/data.table"
+file_ok "same-named package-internal directory kept" "$libdir/gms/data.table/inner.txt"
+file_ok "named-but-loadable package directory kept" "$libdir/gms"
+file_ok "symlink named like a package kept" "$libdir/x86_64-other/data.table"
+file_ok "symlink target of a package name kept" "$ENV/outside-target/precious.txt"
+file_ok "name outside the probe list never pruned" "$libdir/evil"
+grep_ok "removal logged per directory" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "pruned unloadable R package directory.*data.table"
+cnt_is "one prune line for one removal" "pruned unloadable R package directory" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" 1
+# Inside the gate the prune sits between the failing probe and the
+# repair that reinstalls the pruned package.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+libdir="$FAKE_HOME/magpie/renv/library/linux-ubuntu-resolute/R-4.5/x86_64-pc-linux-gnu"
+mkdir -p "$libdir/data.table"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn STUB_PROBE_SEQ='data.table||' STUB_HYDRATE_NOISE=build
+ret_is "gate prunes the unloadable package and its reprobe loads it" 0
+nofile_ok "unloadable directory pruned by the gate" "$libdir/data.table"
+PN=$(grep -n "pruned unloadable R package directory" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  | head -n 1 | cut -d: -f1)
+RN=$(grep -n "probe failed - one hydrate repair" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  | head -n 1 | cut -d: -f1)
+if [ -n "$PN" ] && [ -n "$RN" ] && [ "$PN" -lt "$RN" ]; then
+  ok "prune runs after the failing probe, before the repair"
+else
+  no "prune runs after the failing probe, before the repair"
+fi
+grep_ok "finished fed (after prune)" "$STATE/feed.log" "setup: full run finished"
+# The post excerpt (I22): the compiler's reason sits ABOVE the
+# "ERROR: compilation failed for package" summary the old post showed;
+# the section now carries a bounded excerpt around the first failing
+# build, first in line, so it outranks the generic log tail when the
+# 3200-byte post budget forces a choice.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_NOISE=build STUB_HYDRATE_EXIT=1 \
+  MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+ret_is "build excerpt scenario fails the step" 1
+grep_ok "gate section carries the compiler context line" "$STATE/feed.log" \
+  "REPAIRNOISE - installing source package"
+# Budget priority: a fat setup log tail must not squeeze the excerpt
+# out - it is posted before the tail inside the capped post.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+n=1
+while [ "$n" -le 200 ]; do
+  printf 'filler log line %s ----------------------------------------\n' "$n" \
+    >> "$FAKE_HOME/setup-magpie/setup-log.txt"
+  n=$((n + 1))
+done
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_NOISE=build STUB_HYDRATE_EXIT=1 \
+  MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+ret_is "fat-log excerpt scenario fails the step" 1
+grep_ok "excerpt survives a fat log tail" "$STATE/feed.log" \
+  "REPAIRNOISE - installing source package"
+EN=$(grep -n "REPAIRNOISE - installing source package" "$STATE/feed.log" | head -n 1 | cut -d: -f1)
+LN=$(grep -n -- "--- last 25 log lines ---" "$STATE/feed.log" | head -n 1 | cut -d: -f1)
+if [ -n "$EN" ] && [ -n "$LN" ] && [ "$EN" -lt "$LN" ]; then
+  ok "excerpt is posted before the generic log tail"
+else
+  no "excerpt is posted before the generic log tail"
+fi
+bodybytes=$(wc -c < "$STATE/feed.log" | tr -d ' ')
+if [ "$bodybytes" -le 3300 ]; then
+  ok "fat-log post stays inside the upload budget ($bodybytes bytes)"
+else
+  no "fat-log post stays inside the upload budget ($bodybytes bytes)"
+fi
 
 # ============================================================
 sec "damaged R package downloads (I17)"
