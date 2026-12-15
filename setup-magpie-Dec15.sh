@@ -474,6 +474,16 @@ magpie_fail() {
     {
       printf 'System: %s | %s | code name: %s\n' \
         "$(magpie_sys_string)" "$(uname -m)" "${MAGPIE_HANDLE:-unknown}"
+      if [ -n "${MAGPIE_GATE_FACTS:-}" ]; then
+        # I22: the machine the lines below were produced on - a compiler
+        # error without its toolchain is not diagnosable from 1000 km
+        # away. Above the gate section on purpose: under the byte cap the
+        # generic log tail is what dies, so the facts never squeeze out
+        # the repair lines or the compiler excerpt, and are never
+        # squeezed out by them.
+        printf -- '--- gate machine facts ---\n'
+        printf '%s\n' "$MAGPIE_GATE_FACTS"
+      fi
       if [ -n "${MAGPIE_SDK_PIN_DONE:-}" ]; then
         if [ -n "${MAGPIE_SDK_PIN:-}" ]; then
           printf 'sdk pin: adopted %s\n' "$MAGPIE_SDK_PIN"
@@ -3117,7 +3127,9 @@ magpie_gate_mark() {
 # call: one hydrate already runs the whole install itself. Whether the
 # machine deserves ANOTHER call is the repeat loop's decision
 # (magpie_r_library_gate, I22), not this function's; it does not
-# truncate the child log either - one gate cycle is one log.
+# truncate the child log either - one gate cycle is one log. A pass that
+# turned unloadable packages into loadable ones reports them (I22), after
+# the re-probe and without touching the returned verdict.
 magpie_r_library_ready() {
   gate_pass=${2:-1}
   magpie_clear_install_locks
@@ -3136,6 +3148,14 @@ magpie_r_library_ready() {
   fi
   magpie_gate_mark "$gate_pass" reprobe
   if magpie_probe_r_library "$1"; then
+    ready=0
+  else
+    ready=1
+  fi
+  # Reporting only: names what this pass actually fixed (I22), and can
+  # never change the verdict this function returns.
+  magpie_gate_post_repair "$gate_pass"
+  if [ "$ready" = 0 ]; then
     return 0
   fi
   magpie_log "R library still incomplete after the repair"
@@ -3317,6 +3337,121 @@ magpie_gate_build_excerpt() {
     | cut -c 1-200
 }
 
+# One machine fact for a gate post: fixed label, capped, and NO line at
+# all when the tool behind it answered nothing - a fact that could not be
+# read says nothing rather than posting an empty label. A post is text a
+# human reads, so only a named tool's answer (plus the distro label the
+# System line already uses) goes in one - never the contents of a course
+# or student file, because those hold the GAMS licence.
+magpie_fact() {
+  val=${2# }
+  if [ -n "$val" ]; then
+    printf 'gate %s: %s\n' "$1" "$val" | LC_ALL=C cut -c 1-200
+  fi
+  return 0
+}
+
+# The -dev/build packages R packages compile against (the subset of the
+# apt list of 6.3 the measured I22 failures need): which of them are
+# MISSING is the fact a Linux build failure is read against.
+MAGPIE_GATE_DEV_PKGS="libxml2-dev libcurl4-openssl-dev libssl-dev libfontconfig1-dev libfreetype-dev libpng-dev libjpeg-dev libtiff5-dev libudunits2-dev libgdal-dev gfortran"
+
+# Linux fact: that list, split into present and missing. No answer from
+# dpkg-query at all (not installed, or it failed) prints nothing: a
+# silent query must never read as "everything is missing".
+magpie_gate_dev_facts() {
+  if ! command -v dpkg-query >/dev/null 2>&1; then
+    return 0
+  fi
+  # shellcheck disable=SC2086  # fixed constant list: package names only.
+  have=$(dpkg-query -W -f='${Package}\n' $MAGPIE_GATE_DEV_PKGS 2>/dev/null)
+  if [ -z "$have" ]; then
+    return 0
+  fi
+  found=""
+  miss=""
+  # shellcheck disable=SC2086
+  for pkg in $MAGPIE_GATE_DEV_PKGS; do
+    if printf '%s\n' "$have" | grep -qxF -- "$pkg"; then
+      found="$found $pkg"
+    else
+      miss="$miss $pkg"
+    fi
+  done
+  magpie_fact dev "$found"
+  magpie_fact dev-missing "$miss"
+  return 0
+}
+
+# Machine facts for a GATE post (I22): a compiler error means nothing to
+# the reader without the machine it happened on. The facts are the OS
+# release; on macOS the SDK xcrun resolves plus the Command Line Tools
+# version, on Linux the -dev inventory above; then R's own version, the
+# repositories it would fetch from, whether it resolves BINARIES or
+# SOURCE (the I22 question: an old macOS R pulls much older package
+# versions from an old contrib tree), and the renv that manages the
+# library. All of it in the ORDINARY parent shell, never inside a
+# sandboxed child, so no new profile grant is needed and the profile
+# schema is NOT bumped. Tools: sw_vers / the os-release label (as the
+# fail post's System line already uses), xcrun, pkgutil, dpkg-query, one
+# --vanilla Rscript (no project .Rprofile, so no renv bootstrap).
+magpie_gate_facts() {
+  magpie_fact os "$(magpie_sys_string)"
+  if [ "${MAGPIE_OS:-}" = "darwin" ]; then
+    magpie_fact sdk "$(xcrun --show-sdk-path 2>/dev/null | head -n 1)"
+    magpie_fact clt "$(pkgutil --pkg-info=com.apple.pkg.CLTools_Executables 2>/dev/null \
+      | sed -n 's/^version: //p' | head -n 1)"
+  else
+    magpie_gate_dev_facts
+  fi
+  rout=$(Rscript --vanilla -e 'rver <- tryCatch(R.version.string, error = function(e) "")
+ptype <- tryCatch(getOption("pkgType"), error = function(e) "")
+repos <- tryCatch({ r <- unname(getOption("repos")); paste(r[nzchar(r) & !grepl("@CRAN@", r)], collapse = " ") }, error = function(e) "")
+renvv <- tryCatch(if (nzchar(system.file(package = "renv"))) as.character(packageVersion("renv")) else "", error = function(e) "")
+cat(rver, ptype, repos, renvv, sep = "\n")' 2>/dev/null) || rout=""
+  magpie_fact r "$(printf '%s\n' "$rout" | sed -n '1p')"
+  magpie_fact pkgtype "$(printf '%s\n' "$rout" | sed -n '2p')"
+  magpie_fact repos "$(printf '%s\n' "$rout" | sed -n '3p')"
+  magpie_fact renv "$(printf '%s\n' "$rout" | sed -n '4p')"
+  return 0
+}
+
+# The names THIS pass turned from unloadable to loadable (the packages
+# its own probe printed that its re-probe no longer does), posted once
+# with this machine's facts (I22). Until now only a gate that FAILED
+# posted anything at all, so a machine that healed left no trace of what
+# had been broken (measured: Eagle178, 2026-12-14 - healed, posted
+# nothing, then died of another cause minutes later). magpie_report
+# cannot fail, and nothing here is on the gate's decision path.
+magpie_gate_post_repair() {
+  before=$(magpie_gate_load_left "$1" probe)
+  after=$(magpie_gate_load_left "$1" reprobe)
+  if [ -z "$before" ]; then
+    return 0
+  fi
+  repaired=""
+  # shellcheck disable=SC2086  # one name per line, each a single token.
+  for name in $before; do
+    if ! printf '%s\n' "$after" | grep -qxF -- "$name"; then
+      repaired="$repaired $name"
+    fi
+  done
+  repaired=${repaired# }
+  if [ -z "$repaired" ]; then
+    return 0
+  fi
+  magpie_log "gate: repair pass $1 repaired: $repaired"
+  facts=$(magpie_gate_facts)
+  post="setup: WARNING R library repaired (pass $1): $repaired"
+  if [ -n "$facts" ]; then
+    post="$post
+--- gate machine facts ---
+$facts"
+  fi
+  magpie_report "$post"
+  return 0
+}
+
 # Did the repository the repair tried answer OUTSIDE the sandbox? 0 = yes
 # (the connection is not the problem), 1 = it did not answer, or the child
 # log named no address to ask. Logged either way: the reader of the log has
@@ -3345,6 +3480,9 @@ magpie_repo_answers() {
 magpie_gate_read() {
   MAGPIE_GATE_DETAIL=$(magpie_gate_detail)
   MAGPIE_GATE_EXCERPT=$(magpie_gate_build_excerpt)
+  # I22: what kind of machine this is, collected here (parent shell, one
+  # pass) so the post that follows can carry it without asking again.
+  MAGPIE_GATE_FACTS=$(magpie_gate_facts)
   MAGPIE_GATE_VERDICT="course R feed unreachable / R library incomplete - tell the TA"
   netline=""
   if [ -s "$MAGPIE_GATE_CHILD_LOG" ]; then

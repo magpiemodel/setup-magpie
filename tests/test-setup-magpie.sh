@@ -251,6 +251,17 @@ case "$*" in
   # script installed R itself - today's behaviour; lower it to replay a
   # machine that already carries an older R.
   *"cat(as.character(getRversion"*) echo "${STUB_R_VERSION:-4.6.2}"; exit 0 ;;
+  *"R.version.string"*)
+    # The gate facts query (I22): the RAW values one vanilla session
+    # answers, in the order the script reads them - R version,
+    # binary-vs-source (pkgType), active repositories, renv version.
+    # The labels are the script's job, so the tests can pin them.
+    echo "R version 4.5.2 (2025-04-16)"
+    echo "source"
+    echo "https://cloud.r-project.org"
+    echo "1.2.4"
+    exit 0
+    ;;
   *normalizePath*)
     # Profile build's Renviron symlink resolution (Debian resolves
     # /usr/lib/R/etc/Renviron -> /etc/R/Renviron). The folder only
@@ -698,6 +709,40 @@ done
 echo "Status: install ok installed"
 exit 0
 EOS
+  # dpkg-query -W (the I22 gate facts query): prints the requested
+  # package names it considers installed; STUB_DPKG_MISSING hides one,
+  # the same knob the dpkg -s stub uses.
+  cat > "$FAKE_BIN/dpkg-query" <<'EOS'
+#!/bin/sh
+for a in "$@"; do
+  case $a in
+    -*) continue ;;
+  esac
+  if [ -n "${STUB_DPKG_MISSING:-}" ] && [ "$a" = "$STUB_DPKG_MISSING" ]; then
+    continue
+  fi
+  echo "$a"
+done
+exit 0
+EOS
+  # mac facts (I22): the SDK xcrun resolves, and the CLT receipt version.
+  cat > "$FAKE_BIN/xcrun" <<'EOS'
+#!/bin/sh
+if [ "${1:-}" = "--show-sdk-path" ]; then
+  echo "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk"
+  exit 0
+fi
+exit 1
+EOS
+  cat > "$FAKE_BIN/pkgutil" <<'EOS'
+#!/bin/sh
+if [ "${1:-}" = "--pkg-info=com.apple.pkg.CLTools_Executables" ]; then
+  echo "package-id: com.apple.pkg.CLTools_Executables"
+  echo "version: 16.2.0.0.1733041702"
+  exit 0
+fi
+exit 1
+EOS
   # installer: macOS .pkg stub; "installs" per-lookup tools by pkg name.
   cat > "$FAKE_BIN/installer" <<'EOS'
 #!/bin/sh
@@ -935,6 +980,7 @@ _magpie_env_lock() {
   unset MAGPIE_GATE_DETAIL MAGPIE_GATE_VERDICT MAGPIE_GATE_CHILD_LOG
   unset MAGPIE_R_OLD_LINE
   unset MAGPIE_GATE_MAX_PASSES MAGPIE_GATE_TIME_BUDGET MAGPIE_GATE_EXCERPT
+  unset MAGPIE_GATE_FACTS
   unset MAGPIE_SETUP_VERSION MAGPIE_FAIL_POSTED MAGPIE_HANDLE
   unset MAGPIE_REPORT_FILE
   unset MAGPIE_DISK_WARN_GB MAGPIE_DISK_ABORT_GB
@@ -4509,6 +4555,126 @@ if [ "$bodybytes" -le 3300 ]; then
 else
   no "fat-log post stays inside the upload budget ($bodybytes bytes)"
 fi
+
+# ============================================================
+sec "gate repair post and machine facts (I22)"
+# ============================================================
+# Two blind spots left after the I22 diagnostics shipped: a repair that
+# WORKED posted nothing at all (measured: Eagle178 2026-12-14 - the gate
+# healed, so no post named the packages, and the run died of I14 minutes
+# later with the cause unrecoverable), and no gate post said what KIND of
+# machine it came from, so a compiler line arrives without its toolchain.
+# Now: one "WARNING R library repaired" post per repairing pass naming
+# what it fixed, and short fixed-label machine facts on the gate posts.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn STUB_PROBE_SEQ='xml2 vroom|vroom|vroom|' STUB_HYDRATE_NOISE=build
+ret_is "a gate that repairs itself passes" 0
+cnt_is "one repaired post per repairing pass" "R library repaired" "$STATE/feed.log" 2
+grep_ok "pass 1 names what it fixed" "$STATE/feed.log" \
+  "setup: WARNING R library repaired (pass 1): xml2"
+grep_ok "pass 2 names what it fixed" "$STATE/feed.log" \
+  "setup: WARNING R library repaired (pass 2): vroom"
+grep_ok "repaired pass logged" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "gate: repair pass 1 repaired: xml2"
+grep_ok "the repaired post carries the machine facts" "$STATE/feed.log" \
+  "--- gate machine facts ---"
+grep_ok "repaired facts name the R version" "$STATE/feed.log" \
+  "gate r: R version 4.5.2"
+grep_ok "run finished after the repaired passes" "$STATE/feed.log" \
+  "setup: full run finished"
+# Healthy machine (the probe loads everything, so nothing is repaired):
+# the feed hears nothing new - no noise for a machine that never broke.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn
+ret_is "a healthy gate passes" 0
+cnt_is "no repair post without a repair" "R library repaired" "$STATE/feed.log" 0
+cnt_is "no facts section without a gate post" "gate machine facts" "$STATE/feed.log" 0
+# The gate FAIL post: the facts ride along, and nothing the post already
+# carried is squeezed out by them (3200-byte body budget).
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+printf 'TEST-LICENCE-CONTENT\n' > "$FAKE_BIN/gamslice.txt"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_NOISE=build STUB_HYDRATE_EXIT=1
+ret_is "gate FAIL post carries the machine facts" 1
+grep_ok "facts section in the FAIL post" "$STATE/feed.log" \
+  "--- gate machine facts ---"
+grep_ok "facts name the OS release" "$STATE/feed.log" "gate os: [^ ]"
+grep_ok "facts name the R version (the script labels it)" "$STATE/feed.log" \
+  "gate r: R version 4.5.2 (2025-04-16)"
+grep_ok "facts name binary-vs-source resolution" "$STATE/feed.log" \
+  "gate pkgtype: source"
+grep_ok "facts name the active repositories" "$STATE/feed.log" \
+  "gate repos: https://cloud.r-project.org"
+grep_ok "facts name the renv version" "$STATE/feed.log" "gate renv: 1.2.4"
+grep_ok "facts carry the -dev inventory" "$STATE/feed.log" "gate dev: libxml2-dev"
+grep_ok "repair lines still in the post" "$STATE/feed.log" \
+  "--- R library repair lines ---"
+grep_ok "compiler excerpt still in the post" "$STATE/feed.log" \
+  "REPAIRNOISE - installing source package"
+grep_ok "log tail still in the post" "$STATE/feed.log" "--- last 25 log lines ---"
+grep_no "no licence text in a post" "$STATE/feed.log" "TEST-LICENCE-CONTENT"
+bodybytes=$(wc -c < "$STATE/feed.log" | tr -d ' ')
+if [ "$bodybytes" -le 3300 ]; then
+  ok "facts post stays inside the upload budget ($bodybytes bytes)"
+else
+  no "facts post stays inside the upload budget ($bodybytes bytes)"
+fi
+# A missing -dev package is named where a TA can read it as the cause.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_NOISE=build STUB_HYDRATE_EXIT=1 \
+  STUB_DPKG_MISSING=libxml2-dev
+ret_is "a missing dev package still fails normally" 1
+grep_ok "the missing -dev package is named" "$STATE/feed.log" \
+  "gate dev-missing: libxml2-dev"
+# macOS: the SDK path and the Command Line Tools version replace the
+# dpkg inventory (those are the mac facts the build failure turns on).
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_NOISE=build STUB_HYDRATE_EXIT=1
+ret_is "macOS gate FAIL post carries the mac facts" 1
+grep_ok "facts name the SDK xcrun resolves" "$STATE/feed.log" \
+  "gate sdk: /Applications/Xcode.app"
+grep_ok "facts name the Command Line Tools version" "$STATE/feed.log" \
+  "gate clt: 16.2"
+grep_no "no dpkg inventory on a mac" "$STATE/feed.log" "gate dev:"
+grep_ok "repair lines still posted on macOS" "$STATE/feed.log" \
+  "compilation failed for package"
+# A machine whose fact tools are gone loses those lines - never an empty
+# label, never a failed setup.
+new_env
+mkdir -p "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; PATH="$MINBIN"; magpie_gate_facts' run_fn
+ret_is "facts survive a machine without the tools" 0
+grep_no "no empty R label without Rscript" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" "gate r:"
+grep_no "no empty dev label without dpkg-query" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" "gate dev:"
+grep_ok "the OS fact still lands" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "gate os: [^ ]"
 
 # ============================================================
 sec "damaged R package downloads (I17)"

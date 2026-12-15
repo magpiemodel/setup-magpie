@@ -1070,6 +1070,48 @@ survives to the feed either. Three changes:
   before the generic `--- last 25 log lines ---` tail, and the excerpt
   before the summary lines inside it, so the compiler excerpt outlives
   the tail when the cap bites; the screen keeps only the short summary.
+- **A repair that WORKED posts too (I22).** Until now only a gate that
+  FAILED wrote to the feed: a pass that healed the library posted nothing,
+  so a machine that recovered left no trace of what had been broken
+  (measured, Eagle178 2026-12-14 - the gate healed, the packages that had
+  needed repairing were never named, and the run died of I14 minutes
+  later). Each pass now compares its own probe window with its own
+  re-probe window in the child log (`magpie_gate_post_repair`, called
+  right after the re-probe inside `magpie_r_library_ready`) and posts the
+  names that disappeared: `setup: WARNING R library repaired (pass <n>):
+  <packages>`. Exactly one post per repairing pass, naming only what that
+  pass fixed; a pass that fixed nothing, and a probe that passed first
+  time, post nothing (a healthy machine stays silent). The call is
+  reporting only - after the re-probe, never an input to the returned
+  verdict - and `magpie_report` cannot fail setup. It is the data the
+  healed gate used to erase.
+- **Gate posts carry machine facts (I22).** A compiler line cannot be read
+  as a cause without the machine it came from, so `magpie_gate_read`
+  collects the facts once and `magpie_fail` prints them under
+  `--- gate machine facts ---`, directly below the `System:` line: the OS
+  release; on macOS the SDK `xcrun --show-sdk-path` resolves and the
+  Command Line Tools version from
+  `pkgutil --pkg-info=com.apple.pkg.CLTools_Executables`,
+  on Linux the build/`-dev` inventory of `MAGPIE_GATE_DEV_PKGS` split into
+  `gate dev:` (present) and `gate dev-missing:` (absent - what a missing
+  header reads as); then R's version, its `pkgType` (BINARIES or SOURCE -
+  the I22 question, since an old macOS R resolves an old
+  `contrib/4.<minor>` tree), the repositories it would fetch from, and the
+  renv version, from ONE `Rscript --vanilla` session (`--vanilla` so no
+  project `.Rprofile` and therefore no renv bootstrap). The repair post
+  above carries the same section. Only GATE posts carry it: an ordinary
+  progress post stays one short line. Every fact is one short
+  `gate <label>:` answer of a NAMED tool, cut to 200 columns; a tool that
+  is missing or answered nothing drops its line instead of posting an
+  empty label. Only tool output is posted (plus the distro label the
+  `System:` line already uses) - never the contents of a course or student
+  file - because everything a human may read must not be able to carry
+  licence text. Collection happens in the PARENT
+  shell, never inside a sandboxed child, so no profile grant is added and
+  the profile schema is NOT bumped. Placement keeps the budget: the facts
+  sit ABOVE the repair lines and the compiler excerpt, so under the cap the
+  generic log tail is what shrinks - the facts never squeeze the gate
+  section out, and are never squeezed out by it.
 - **The verdict splits.** `magpie_gate_read` reads the log once and sets
   two globals: `MAGPIE_GATE_DETAIL` (above) and `MAGPIE_GATE_VERDICT`.
   When the log names a download failure, the address it failed on is
@@ -1304,7 +1346,9 @@ blind into the same wall.
 - `magpie_fail` additionally feeds `setup: FAIL <step>` + the detail
   block (capped at 3200 B) before exiting, so the teacher reads a log
   tail, not just the step name. The detail = `System: <sys> | <arch> |
-  code name: <handle>` + one of `sdk pin: adopted <path>`,
+  code name: <handle>` + `--- gate machine facts ---` (only when the
+  readiness gate read a failure, 6.10, I22: the fixed-label machine facts,
+  placed ahead of everything the cap may drop) + one of `sdk pin: adopted <path>`,
   `sdk pin: no installed SDK links - continuing unpinned`,
   `sdk pin: default toolchain links` (only when the 6.9 probe ran on
   this machine - without it a mac failure cannot be read as "the pin
