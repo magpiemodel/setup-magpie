@@ -3331,6 +3331,9 @@ magpie_run_path() {
 # nothing on screen), so the signatures are greppable without
 # log-offset arithmetic. The renv signature is the exception: it never
 # reaches the console, so that branch reads the run folder's log instead.
+# A child the machine SIGKILLed (rc 137, I14) earns no retry: the exit
+# code is logged, the verdict names the memory kill, and a work-dir
+# marker makes the NEXT run warn before promising an hour.
 magpie_step_full_run() {
   marker="$MAGPIE_SETUP_DIR/.setup-fullrun-ok"
   if [ -n "${MAGPIE_SOLVE_UNTESTED:-}" ]; then
@@ -3357,6 +3360,16 @@ magpie_step_full_run() {
   if [ -n "$fullrel" ] && magpie_full_run_complete "$HOME/magpie/$fullrel"; then
     magpie_log "full run: marker verified ($fullrel)"
     return 0
+  fi
+  # I14: a previous full run the machine SIGKILLed (out of memory).
+  # Advise before the hour is promised - a marker-satisfied green above
+  # never reaches this line. rm consumes the marker: exactly one
+  # warning per kill.
+  killed="$MAGPIE_SETUP_DIR/.setup-fullrun-killed"
+  if [ -f "$killed" ]; then
+    magpie_say "The previous full run was killed (out of memory) - close other programs before this run; on WSL the memory comes from Windows, so free it there"
+    magpie_report "setup: WARNING previous run killed (memory)"
+    rm -f "$killed"
   fi
   runpath=$(magpie_run_path)
   # Honest verdict before the hour is announced (I11): a library that
@@ -3405,7 +3418,16 @@ magpie_step_full_run() {
     magpie_full_run_body "$runpath" 2>&1 | tee "$childlog"
     rc=${PIPESTATUS[0]}
   fi
+  magpie_log "full run: child exit rc=$rc"
   if [ "$rc" -ne 0 ]; then
+    if [ "$rc" = 137 ] || tail -n 5 "$childlog" | grep -q Killed; then
+      # I14: the machine SIGKILLed the child - out of memory. Nothing
+      # here repairs that, so it stays out of the retry branches above
+      # (an OOM never heals in seconds and a retry costs another hour).
+      # The marker lets the next run warn before promising an hour.
+      printf 'rc=%s %s\n' "$rc" "$(date '+%Y-%m-%d %H:%M:%S')" > "$MAGPIE_SETUP_DIR/.setup-fullrun-killed"
+      magpie_fail "full magpie run was killed (out of memory) - close other programs and rerun this file"
+    fi
     magpie_fail "full magpie run (check the run folder under ~/magpie)"
   fi
   after=$(magpie_latest_full_run)

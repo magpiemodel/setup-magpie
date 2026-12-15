@@ -855,7 +855,16 @@ screen + feed note, return 0, no marker. Skip when the marker
 `~/setup-magpie/.setup-fullrun-ok` (contains the run folder path
 relative to `~/magpie`, e.g. `output/default_...`; the step verifies
 `~/magpie/<that relative path>`) points at a folder that still
-holds all verification artifacts. Otherwise a sandboxed attempt (macOS
+holds all verification artifacts. A kill marker
+`~/setup-magpie/.setup-fullrun-killed` (I14, written by a killed attempt
+below) and the run NOT yet green: the step first advises on screen
+(`The previous full run was killed (out of memory) - close other
+programs before this run; on WSL the memory comes from Windows, so free
+it there`), feeds "setup: WARNING previous run killed (memory)" and
+deletes the marker - exactly one warning per kill, always BEFORE the
+hour is promised. A marker-satisfied green short-circuits above this,
+so a green machine is never nagged and the marker survives there.
+Otherwise a sandboxed attempt (macOS
 wrapped in `caffeinate -is`; one sanctioned fresh-R retry below):
 
 ```
@@ -1240,6 +1249,19 @@ Any failure:
 exit 1. Verified success writes the marker, prints the OK line and
 feeds "setup: full run finished".
 Partial/failed run folders stay where they are (decision: never clean).
+**The killed child (I14).** The attempt's exit code is always logged
+(`full run: child exit rc=<rc>`) - before I14 it was dropped, which made
+the OOM reading an inference. A non-zero rc of 137 (SIGKILL), or a child
+log whose tail says `Killed`, means the machine ran the child out of
+memory: the step writes `~/setup-magpie/.setup-fullrun-killed` (rc +
+timestamp) and the verdict becomes `full magpie run was killed (out of
+memory) - close other programs and rerun this file` through
+`magpie_fail`, so triage reads the class off the feed immediately. A
+kill earns NONE of the three retries above: an OOM never heals in
+seconds and a retry costs another hour. The fix stays operational - the
+script neither tunes memory nor trims packages (the machine is simply
+too small); it names the kill and stops the student from rerunning
+blind into the same wall.
 
 ## 7. Error handling (from `magpie-opencode.sh`)
 

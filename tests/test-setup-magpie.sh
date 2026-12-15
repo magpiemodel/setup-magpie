@@ -3893,6 +3893,81 @@ ret_is "non-zero exit with complete artifacts fails" 1
 grep_ok "exit-code failure named" "$STATE/screen.txt" "SETUP FAILED (pass 2, after: sandbox gate): full magpie run (check the run folder under ~/magpie)"
 nofile_ok "no marker on non-zero exit" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
 grep_ok "exit-code FAIL fed" "$STATE/feed.log" "setup: FAIL full magpie run"
+# I14: a child the machine SIGKILLed (exit 137) is an out-of-memory
+# kill. The rc is always recorded, the kill names itself in the verdict
+# (magpie_fail posts it), and a kill marker lets the NEXT run warn.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="sandbox gate" magpie_step_full_run' run_fn STUB_FULLRUN_RSCRIPT_EXIT=137
+ret_is "killed child (137) fails" 1
+grep_ok "child rc recorded in the log" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "full run: child exit rc=137"
+file_ok "killed marker written" "$FAKE_HOME/setup-magpie/.setup-fullrun-killed"
+grep_ok "killed marker holds the rc" "$FAKE_HOME/setup-magpie/.setup-fullrun-killed" "rc=137"
+grep_ok "killed verdict on screen" "$STATE/screen.txt" \
+  "SETUP FAILED (pass 2, after: sandbox gate): full magpie run was killed (out of memory) - close other programs and rerun this file"
+grep_ok "killed FAIL fed" "$STATE/feed.log" \
+  "setup: FAIL full magpie run was killed (out of memory)"
+cnt_is "kill is never retried" "runscripts=default.R" "$STATE/nono.log" 1
+nofile_ok "no ok marker on kill" "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+# The next run with the kill marker present: advice BEFORE the hour is
+# promised, WARNING posted, marker consumed - it warns exactly once
+# per kill.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+printf 'rc=137 2026-12-14 21:14:07\n' > "$FAKE_HOME/setup-magpie/.setup-fullrun-killed"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' run_fn
+ret_is "run after a kill completes green" 0
+grep_ok "kill advice on screen" "$STATE/screen.txt" "close other programs"
+grep_ok "advice names the WSL memory source" "$STATE/screen.txt" \
+  "on WSL the memory comes from Windows"
+grep_ok "WARNING fed" "$STATE/feed.log" "setup: WARNING previous run killed (memory)"
+nofile_ok "kill marker consumed" "$FAKE_HOME/setup-magpie/.setup-fullrun-killed"
+KN=$(grep -n "close other programs" "$STATE/screen.txt" | head -n 1 | cut -d: -f1)
+HN=$(grep -n "full magpie run, about an hour" "$STATE/screen.txt" | head -n 1 | cut -d: -f1)
+if [ -n "$KN" ] && [ -n "$HN" ] && [ "$KN" -lt "$HN" ]; then
+  ok "kill advice before the hour announce"
+else
+  no "kill advice before the hour announce"
+fi
+# Any other non-zero rc: today's verdict unchanged, NO kill marker.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn STUB_FULLRUN_FAIL=1
+ret_is "plain failure verdict unchanged" 1
+grep_ok "old verdict still named" "$STATE/screen.txt" \
+  "full magpie run (check the run folder under ~/magpie)"
+grep_no "no killed wording on plain failure" "$STATE/screen.txt" "killed (out of memory)"
+grep_ok "plain failure rc recorded" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "full run: child exit rc=1"
+nofile_ok "no kill marker on plain failure" "$FAKE_HOME/setup-magpie/.setup-fullrun-killed"
+# A kill marker never nags a marker-satisfied green: the success marker
+# short-circuits the step before the warning, and the marker stays for
+# a later run that actually attempts the run.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00" \
+    "$FAKE_HOME/setup-magpie"
+touch "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00"/fulldata.gdx \
+  "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00"/full.lst \
+  "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00"/report.rds \
+  "$FAKE_HOME/magpie/output/default_2026-01-01_00.00.00"/report.mif
+printf 'output/default_2026-01-01_00.00.00\n' > "$FAKE_HOME/setup-magpie/.setup-fullrun-ok"
+printf 'rc=137 2026-12-14 21:14:07\n' > "$FAKE_HOME/setup-magpie/.setup-fullrun-killed"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' run_fn
+ret_is "marker-satisfied green with kill marker" 0
+grep_no "no kill advice on green" "$STATE/screen.txt" "killed"
+grep_no "no WARNING fed on green" "$STATE/feed.log" "WARNING previous run killed"
+file_ok "kill marker left untouched on green" "$FAKE_HOME/setup-magpie/.setup-fullrun-killed"
 # An old complete folder plus a NEW complete folder: the marker names
 # the NEWEST one (sort direction).
 new_env
