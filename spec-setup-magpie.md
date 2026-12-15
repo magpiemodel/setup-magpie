@@ -448,6 +448,27 @@ failed update from the feed): everything flows into the run log, and a
 gate failure returns non-zero so `magpie_retry 3` and the pass-2 model
 drive the retries like for every other step body.
 
+Reactive old-R verdict (I20, macOS only): when the body has failed AND
+`magpie_r_old_line()` finds an R whose major/minor is below the
+`R_VERSION` pin, the step fails with `your R <found> is older than the
+course R <pin>` INSTEAD OF `TinyTeX install` - that old R pulls tinytex
+from CRAN's macOS `contrib/4.<minor>` binary tree, and the 4.3 tree's
+tinytex (0.57) fetches the removed yihui.org `TinyTeX-1.tgz`, so the
+404 is deterministic: pass 2 reproduces it and the post honestly reads
+`(twice, reproducible)`; retrying can never help. The floor is DERIVED
+from the pin (integer tests on its major/minor, bash 3.2, no `sort -V`
+- unreliable on BSD sort), never a literal. Before the failing call
+(`magpie_fail` exits, so the lines must go through `magpie_say` first,
+pass 2 only - pass 1 just retries) the student is told not to delete
+blindly: `remove that R and rerun this file - it installs R <pin>
+itself:`, `sudo rm -rf /Library/Frameworks/R.framework`, the resolved
+`command -v Rscript` path, and what is lost
+(`(packages installed with that R go away too; your course folders are
+untouched)`). This is never a check floor: 4.5.x machines that pass
+must pass untouched, and Linux keeps today's verdict byte-for-byte -
+its R comes from apt and removing it would leave no R at all (the
+script cannot install R there either).
+
 ### 6.6 GAMS + licence
 
 Pinned download per OS/arch (see 4). Linux: self-extractor run inside
@@ -1065,7 +1086,14 @@ survives to the feed either. Three changes:
   gate call sites (normal, licence-free, crash-frame re-entry) use the
   globals; they are set in the parent shell, never through a command
   substitution, because `magpie_fail` reads the detail later in the same
-  shell. No profile change, so the profile schema is NOT bumped.
+  shell. On macOS with an R below the `R_VERSION` pin, `magpie_gate_read`
+  also APPENDS `your R <found> is older than the course R <pin>` to
+  whichever verdict it picked (I20) - the original verdict stays the
+  leading line, so triage grouping and the I22 tag keyed on it keep
+  matching; the hard-fail sites pass this appended verdict to
+  `magpie_step_failed` / `magpie_fail`, and where that call ends the run
+  the removal howto (6.5) is said first. No profile change, so the
+  profile schema is NOT bumped.
 - **One failed build no longer empties the library (I18 root cause +
   fix).** Cold macOS machines retried "R library incomplete" forever:
   renv 1.2.4 (the version magpie pins in its own `renv/activate.R`)
@@ -1301,7 +1329,12 @@ blind into the same wall.
   ~/setup-magpie/setup-log.txt`. No AI prompt, no `##` frame, no
   `setup-help.txt` - the code name plus the log file are what
   the student hands the TA. Fix hints stay inside the step text itself
-  (that is where the Ubuntu/WSL hint already lives). Without a feed
+  (that is where the Ubuntu/WSL hint already lives). On the macOS
+  hard-fail paths that found an R below the course pin (6.5, 6.10) the
+  removal howto is said BEFORE the verdict line: the rerun hint,
+  `sudo rm -rf /Library/Frameworks/R.framework`, the resolved Rscript
+  path and what the deletion loses (that R's packages; the course
+  folders stay). Without a feed
   (`STATUS_URL` empty or no curl - nothing can be uploaded) the last 25
   log lines go to the screen instead of the feed pointer line.
   The `(twice, reproducible)` part is honest only when the SAME step
@@ -1722,7 +1755,19 @@ gate version fails the body, drives the retries to the cap and the
 pass-2 verdict, and installs no tex folder - the gate floor is pinned
 on the SOURCE text (`packageVersion < 0.46`: the Rscript stub mirrors
 the contract, it cannot execute the snippet, so a silently lowered
-gate must go red here); macOS pkg steps incl. checksum
+gate must go red here); reactive old-R verdict (I20, stub
+`STUB_R_VERSION` knob, default = the pin): a below-pin R with a TeX
+failure swaps the macOS pass-2 verdict to `your R <found> is older
+than the course R <pin>` - pass-1 hands over under the new step name
+(so the pass-2 claim stays honest), the pass-2 screen carries the
+removal howto lines incl. the resolved Rscript path, and the same
+failure on Linux or at/above the pin keeps today's `TinyTeX install`
+verdict with no advice anywhere; the same machine state on a gate
+hard-fail APPENDS the advice under the intact leading verdict line
+(the `(twice, reproducible)` claim proves the appended name survives
+the pass model), keeps the repair lines on screen and in the post,
+and keeps the post inside the upload budget - and the floor's
+derivation from `R_VERSION` is pinned on the SOURCE text; macOS pkg steps incl. checksum
 mismatch
 blocking sudo, gfortran off-PATH register (skip + install branches,
 rc + run PATH), the FC-probe loop regression (stubbed R: FC resolves =

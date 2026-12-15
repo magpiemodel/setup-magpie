@@ -1280,6 +1280,56 @@ magpie_have_r() {
     Rscript --vanilla -e 'quit(status = if (getRversion() >= "4.3") 0 else 1)' 2>/dev/null
 }
 
+# Reactive old-R verdict line (I20): prints "your R <found> is older
+# than the course R <pin>" when the machine's R major/minor is below
+# the pin, nothing otherwise. Fires ONLY where an install just failed
+# (TinyTeX body, readiness gate) - never a check floor: macs on R 4.5.x
+# are green and must stay untouched. Such an old macOS R pulls helpers
+# from CRAN's contrib/4.<minor> binary trees, and the 4.3 tree's tinytex
+# fetches the dead yihui.org prebuilt URL: retrying never fixes it, the
+# fix is removing that R so the script installs the pin. macOS only -
+# Linux R comes from apt and removing it would leave no R. Integer
+# tests on the two leading components (bash 3.2, no `sort -V` -
+# unreliable on BSD sort); an unresolvable version prints nothing (no
+# old R to remove).
+magpie_r_old_line() {
+  if [ "$MAGPIE_OS" != "darwin" ]; then
+    return 0
+  fi
+  rfound=$(Rscript --vanilla -e 'cat(as.character(getRversion()))' 2>/dev/null) || return 0
+  case $rfound in
+    *.*) ;;
+    *) return 0 ;;
+  esac
+  rma=${rfound%%.*}
+  rrest=${rfound#*.}
+  rmi=${rrest%%.*}
+  pma=${R_VERSION%%.*}
+  prest=${R_VERSION#*.}
+  pmi=${prest%%.*}
+  case $rma$rmi in
+    *[!0-9]*) return 0 ;;
+  esac
+  if [ "$rma" -lt "$pma" ] || \
+    { [ "$rma" -eq "$pma" ] && [ "$rmi" -lt "$pmi" ]; }; then
+    printf 'your R %s is older than the course R %s\n' "$rfound" "$R_VERSION"
+  fi
+}
+
+# Removal howto for the old-R verdict (I20), said BEFORE the failing
+# call (magpie_fail exits). Silent unless magpie_r_old_line produced a
+# verdict line. Never a blind delete: names the resolved Rscript path
+# and what the removal loses.
+magpie_say_old_r_howto() {
+  if [ -z "${MAGPIE_R_OLD_LINE:-}" ]; then
+    return 0
+  fi
+  magpie_say "  remove that R and rerun this file - it installs R $R_VERSION itself:"
+  magpie_say "    sudo rm -rf /Library/Frameworks/R.framework"
+  magpie_say "  (packages installed with that R go away too; your course folders are untouched)"
+  magpie_say "  (that Rscript: $(command -v Rscript 2>/dev/null))"
+}
+
 # R's own Fortran compiler, printed only when it really is executable;
 # empty otherwise. Ask R, never guess the path: `R CMD config FC` reports
 # the compiler R was configured with (plus -arch flags after it), so it is
@@ -1606,7 +1656,14 @@ magpie_step_tinytex() {
     done
     magpie_say_progress "TinyTeX" "a few minutes"
     if ! magpie_retry 3 magpie_tinytex_body; then
-      magpie_step_failed "TinyTeX install"
+      # I20: an R below the pin makes the 404 deterministic, so this
+      # failure IS the old-R verdict - pass 1 hands over under its name
+      # and pass 2 honestly reads "(twice, reproducible)".
+      MAGPIE_R_OLD_LINE=$(magpie_r_old_line)
+      if [ "${MAGPIE_PASS:-1}" = "2" ]; then
+        magpie_say_old_r_howto
+      fi
+      magpie_step_failed "${MAGPIE_R_OLD_LINE:-TinyTeX install}"
     fi
     magpie_say "OK: TinyTeX installed"
   fi
@@ -3297,6 +3354,15 @@ magpie_gate_read() {
   if [ -n "$netline" ] && ! magpie_repo_answers "$netline"; then
     MAGPIE_GATE_VERDICT="R package repository not reachable from this computer - check the internet connection and try again"
   fi
+  # I20: macOS with an R below the pin appends the old-R advice to
+  # whichever verdict was picked - ALWAYS as a trailing line, so the
+  # existing verdict stays the leading line that triage grouping and
+  # the I22 tag key on.
+  MAGPIE_R_OLD_LINE=$(magpie_r_old_line)
+  if [ -n "$MAGPIE_R_OLD_LINE" ]; then
+    MAGPIE_GATE_VERDICT="$MAGPIE_GATE_VERDICT
+$MAGPIE_R_OLD_LINE"
+  fi
 }
 
 # PATH for the sandboxed solve and the readiness probe: tex bin and
@@ -3347,6 +3413,9 @@ magpie_step_full_run() {
     magpie_report "setup: full run not tested (course licence absent)"
     if ! magpie_r_library_gate "$(magpie_run_path)"; then
       magpie_gate_read
+      if [ "${MAGPIE_PASS:-1}" = "2" ]; then
+        magpie_say_old_r_howto
+      fi
       magpie_step_failed "$MAGPIE_GATE_VERDICT"
     fi
     return 0
@@ -3380,6 +3449,9 @@ magpie_step_full_run() {
   # it fails straight through.
   if ! magpie_r_library_gate "$runpath"; then
     magpie_gate_read
+    if [ "${MAGPIE_PASS:-1}" = "2" ]; then
+      magpie_say_old_r_howto
+    fi
     magpie_step_failed "$MAGPIE_GATE_VERDICT"
   fi
   magpie_say "[$(magpie_now)] - full magpie run, about an hour, keep the laptop plugged in and awake"
@@ -3405,6 +3477,8 @@ magpie_step_full_run() {
     magpie_log "full run: loadNamespace/getLine crash - library gate before one retry"
     if ! magpie_r_library_gate "$runpath"; then
       magpie_gate_read
+      # This call ends the run on any pass - howto first (I20).
+      magpie_say_old_r_howto
       magpie_fail "$MAGPIE_GATE_VERDICT"
     fi
     magpie_full_run_body "$runpath" 2>&1 | tee "$childlog"

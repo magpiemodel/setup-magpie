@@ -247,7 +247,10 @@ EOS
 #!/bin/sh
 echo "Rscript $*" >> "$STATE/rscript.log"
 case "$*" in
-  *"cat(as.character(getRversion"*) echo 4.4.2; exit 0 ;;
+  # Reported R version (I20 knob): default = the course pin, i.e. the
+  # script installed R itself - today's behaviour; lower it to replay a
+  # machine that already carries an older R.
+  *"cat(as.character(getRversion"*) echo "${STUB_R_VERSION:-4.6.2}"; exit 0 ;;
   *normalizePath*)
     # Profile build's Renviron symlink resolution (Debian resolves
     # /usr/lib/R/etc/Renviron -> /etc/R/Renviron). The folder only
@@ -930,6 +933,7 @@ _magpie_env_lock() {
   unset MAGPIE_SANDBOX_CHILD HU_API_KEY
   unset MAGPIE_LIC_MISSING MAGPIE_PKG_GDIR MAGPIE_REPORT_SEQ
   unset MAGPIE_GATE_DETAIL MAGPIE_GATE_VERDICT MAGPIE_GATE_CHILD_LOG
+  unset MAGPIE_R_OLD_LINE
   unset MAGPIE_GATE_MAX_PASSES MAGPIE_GATE_TIME_BUDGET MAGPIE_GATE_EXCERPT
   unset MAGPIE_SETUP_VERSION MAGPIE_FAIL_POSTED MAGPIE_HANDLE
   unset MAGPIE_REPORT_FILE
@@ -954,7 +958,7 @@ _magpie_env_lock() {
   unset STUB_NONO_GATE_EXIT STUB_NONO_PULL_FAILS STUB_NONO_PULL_WRONG_VER
   unset STUB_NONO_VALIDATE_ERR STUB_NONO_VALIDATE_EXIT STUB_PROBE_FAILS
   unset STUB_PROBE_SEQ
-  unset STUB_RENV_EXIT STUB_R_OLD STUB_SUDO_AS_ROOT STUB_SUDO_N_OK
+  unset STUB_RENV_EXIT STUB_R_OLD STUB_R_VERSION STUB_SUDO_AS_ROOT STUB_SUDO_N_OK
   unset STUB_SUDO_V_FAILS STUB_TINYTEX_ROOT STUB_TINYTEX_VERSION
   unset STUB_XCODE_SELECT
 }
@@ -2236,7 +2240,7 @@ grep_ok "course licence PASS without embedding" "$STATE/screen.txt" \
   "PASS gams (course licence found)"
 grep_no "no CONOPT note on screen" "$STATE/screen.txt" "CONOPT"
 grep_ok "git PASS" "$STATE/screen.txt" "PASS git"
-grep_ok "R PASS" "$STATE/screen.txt" "PASS R 4.4.2"
+grep_ok "R PASS" "$STATE/screen.txt" "PASS R 4.6.2"
 # Version probes run --vanilla (no .Rprofile/renv at startup), so a
 # broken or not-yet-bootstrapped project cannot fail the R check.
 grep_ok "R version probe uses --vanilla" "$STATE/rscript.log" \
@@ -2497,6 +2501,71 @@ grep_ok "retried install chatter reaches the log" \
 # gate re-arms the dead-downloader bug on real machines, red here.
 grep_ok "gate floor 0.46 pinned on the source" "$SCRIPT" \
   'packageVersion("tinytex") < "0.46"'
+# I20: a pre-existing R below the course pin makes this install
+# unrepairable (that contrib tree's tinytex fetches a dead URL), so the
+# failure verdict tells that student to remove the old R - macOS only,
+# reactive only (it fires here ONLY because the install just failed).
+# Pass 1 hands pass 2 over under the NEW step name, so the "(twice,
+# reproducible)" claim stays honest when the 404 reproduces.
+new_env
+cp "$STATE/binlib/Rscript" "$FAKE_BIN/Rscript"
+cat > "$STATE/pass2step.sh" <<'EOS'
+#!/bin/sh
+echo "PASS2 STEP=$MAGPIE_PASS PASS1STEP=$MAGPIE_PASS1_STEP" > "$STATE/pass2_tex.txt"
+EOS
+chmod 755 "$STATE/pass2step.sh"
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1
+magpie_step_tinytex' \
+  run_fn "MAGPIE_SELF=$STATE/pass2step.sh" STUB_R_VERSION=4.3.1 STUB_TINYTEX_VERSION=0.36
+ret_is "old R hands pass 2 the new step name" 0
+grep_ok "pass-1 handoff named by the old-R verdict" "$STATE/pass2_tex.txt" \
+  "PASS1STEP=your R 4.3.1 is older than the course R 4.6.2"
+grep_no "no removal advice while auto-retrying" "$STATE/screen.txt" "sudo rm -rf"
+new_env
+cp "$STATE/binlib/Rscript" "$FAKE_BIN/Rscript"
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="your R 4.3.1 is older than the course R 4.6.2"
+magpie_step_tinytex' \
+  run_fn STUB_R_VERSION=4.3.1 STUB_TINYTEX_VERSION=0.36
+ret_is "old R fails with the removal verdict" 1
+grep_ok "old-R verdict on screen" "$STATE/screen.txt" \
+  "SETUP FAILED (twice, reproducible): your R 4.3.1 is older than the course R 4.6.2"
+grep_ok "old-R verdict fed" "$STATE/feed.log" \
+  "setup: FAIL your R 4.3.1 is older than the course R 4.6.2"
+grep_ok "howto: rerun installs the pinned R" "$STATE/screen.txt" \
+  "remove that R and rerun this file - it installs R 4.6.2 itself:"
+grep_ok "howto: the exact removal command" "$STATE/screen.txt" \
+  "sudo rm -rf /Library/Frameworks/R.framework"
+grep_ok "howto: what the deletion loses" "$STATE/screen.txt" \
+  "(packages installed with that R go away too; your course folders are untouched)"
+grep_ok "howto: the resolved Rscript path" "$STATE/screen.txt" "$FAKE_BIN/Rscript"
+# Linux keeps today's verdict byte-for-byte: its R comes from apt and
+# removing it would leave no R at all.
+new_env
+cp "$STATE/binlib/Rscript" "$FAKE_BIN/Rscript"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="TinyTeX install" magpie_step_tinytex' \
+  run_fn STUB_R_VERSION=4.3.1 STUB_TINYTEX_VERSION=0.36
+ret_is "linux old R keeps the plain TeX verdict" 1
+grep_ok "linux verdict unchanged" "$STATE/screen.txt" \
+  "SETUP FAILED (twice, reproducible): TinyTeX install"
+grep_no "no removal advice on linux" "$STATE/screen.txt" "sudo rm -rf"
+grep_no "no old-R line on linux" "$STATE/screen.txt" "is older than the course R"
+# At/above the pin (the knob default = the pin: the script installed R
+# itself) the same double failure keeps today's verdict - the advice is
+# reactive, never a new floor.
+new_env
+cp "$STATE/binlib/Rscript" "$FAKE_BIN/Rscript"
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2 MAGPIE_PASS1_STEP="TinyTeX install" magpie_step_tinytex' \
+  run_fn STUB_TINYTEX_VERSION=0.36
+ret_is "pinned R keeps the plain TeX verdict" 1
+grep_ok "pinned-R verdict unchanged" "$STATE/screen.txt" \
+  "SETUP FAILED (twice, reproducible): TinyTeX install"
+grep_no "no removal advice at the pin" "$STATE/screen.txt" "sudo rm -rf"
+# The floor is DERIVED from the pin (4.5.x machines are green), never a
+# literal - pinned on the source text like the 0.46 gate above.
+grep_ok "old-R floor derives from R_VERSION" "$SCRIPT" 'pma=${R_VERSION%%.*}'
 
 # ============================================================
 sec "nono profile: pull + magpie-profile build"
@@ -4188,6 +4257,57 @@ grep_ok "old verdict text intact" "$STATE/screen.txt" \
 grep_no "no repair section without a reason line" "$STATE/feed.log" \
   "--- R library repair lines ---"
 nofile_ok "no repository probe without a download failure" "$STATE/curl.log"
+# I20 on macOS: the same hard-fail with an R below the course pin
+# APPENDS the old-R advice UNDER the verdict - the original verdict
+# stays the leading line so triage grouping and the I22 tag keep
+# matching - and the student is told what to remove and what is lost.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2
+MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA
+your R 4.3.1 is older than the course R 4.6.2"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=99 STUB_HYDRATE_NOISE=build STUB_R_VERSION=4.3.1
+ret_is "old R appends advice to the gate verdict" 1
+grep_ok "gate verdict leads the screen block" "$STATE/screen.txt" \
+  "SETUP FAILED (twice, reproducible): course R feed unreachable / R library incomplete - tell the TA$"
+grep_ok "advice appended under the verdict" "$STATE/screen.txt" \
+  "your R 4.3.1 is older than the course R 4.6.2"
+grep_ok "appended verdict fed intact" "$STATE/feed.log" \
+  "setup: FAIL course R feed unreachable / R library incomplete - tell the TA"
+grep_ok "advice reaches the post too" "$STATE/feed.log" \
+  "your R 4.3.1 is older than the course R 4.6.2"
+grep_ok "repair lines still on screen" "$STATE/screen.txt" \
+  "compilation failed for package"
+grep_ok "repair lines still posted" "$STATE/feed.log" \
+  "--- R library repair lines ---"
+grep_ok "gate howto names the removal command" "$STATE/screen.txt" \
+  "sudo rm -rf /Library/Frameworks/R.framework"
+gatebytes=$(wc -c < "$STATE/feed.log" | tr -d ' ')
+if [ "$gatebytes" -le 3300 ]; then
+  ok "old-R post stays inside the upload budget ($gatebytes bytes)"
+else
+  no "old-R post stays inside the upload budget ($gatebytes bytes)"
+fi
+# Same gate failure with the pinned R (the stub default): the verdict
+# stays byte-for-byte today's, and no removal advice appears anywhere.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=darwin; MAGPIE_RC="$HOME/.zshrc"; MAGPIE_HANDLE=T1
+MAGPIE_PASS=2
+MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=99 STUB_HYDRATE_NOISE=build
+ret_is "pinned R keeps the gate verdict untouched" 1
+grep_ok "gate verdict on screen (pinned R)" "$STATE/screen.txt" \
+  "SETUP FAILED (twice, reproducible): course R feed unreachable / R library incomplete - tell the TA$"
+grep_no "no old-R advice at the pin" "$STATE/screen.txt" "is older than the course R"
+grep_no "no removal advice at the pin (gate)" "$STATE/screen.txt" "sudo rm -rf"
 
 # ============================================================
 sec "gate repeat repair, load probe and build excerpt (I21/I22)"
