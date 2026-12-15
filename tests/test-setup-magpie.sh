@@ -558,6 +558,8 @@ EOS
   # archives -> state files. The upload branch emits
   # a response body (stdout unless -o /dev/null) and progress on stderr
   # (unless -s), so a script dropping either flag pollutes its own log.
+  # STUB_FEED_FAIL_FIRST=N loses the first N uploads before the server:
+  # only the attempted url is recorded (feed_fail_url.log), exit 28.
   cat > "$FAKE_BIN/curl" <<'EOS'
 #!/bin/sh
 prev=""
@@ -570,6 +572,14 @@ for a in "$@"; do
   prev=$a
 done
 if [ -n "$up" ]; then
+  if [ -n "${STUB_FEED_FAIL_FIRST:-}" ]; then
+    c="$STATE/feed_upload_count"
+    n=$(cat "$c" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$c"
+    if [ "$n" -le "${STUB_FEED_FAIL_FIRST:-0}" ]; then
+      printf 'PUT %s\n' "$url" | sed -e 's|://[^/]*@|://|' >> "$STATE/feed_fail_url.log"
+      exit 28
+    fi
+  fi
   cat "$up" >> "$STATE/feed.log"
   printf 'PUT %s\n' "$url" | sed -e 's|://[^/]*@|://|' >> "$STATE/feed_url.log"
   quiet=0
@@ -934,7 +944,7 @@ _magpie_env_lock() {
   unset STUB_BAD_GAMS STUB_BAD_NONO STUB_CC_FAIL_ALL STUB_CC_FAIL_DEFAULT
   unset STUB_CC_GOOD_SDK STUB_CURL_DL_FAILS STUB_CURL_PROBE_EXIT
   unset STUB_DF_AVAIL_KB STUB_DPKG_HALF STUB_DPKG_MISSING STUB_FC_PATH
-  unset STUB_FEED_FAIL STUB_FULLRUN_CAPTURE STUB_FULLRUN_CRASH
+  unset STUB_FEED_FAIL STUB_FEED_FAIL_FIRST STUB_FULLRUN_CAPTURE STUB_FULLRUN_CRASH
   unset STUB_FULLRUN_DAMAGED
   unset STUB_FULLRUN_FAIL STUB_FULLRUN_LEAK_LOCK STUB_FULLRUN_LEAK_TGZ
   unset STUB_FULLRUN_NOTHING STUB_FULLRUN_NO_OUTPUT STUB_FULLRUN_ONEFRAME
@@ -5901,6 +5911,40 @@ new_env
 FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; TMPDIR=/nonexistent magpie_report "never uploaded"' run_fn
 ret_is "mktemp failure stays silent" 0
 nofile_ok "no curl call on mktemp failure" "$STATE/curl.log"
+# G1 retry: the first attempt is lost before the server, the retry must
+# land the post against the SAME object name (target resolved once, so
+# the retry PUT-overwrites its own object and never posts twice).
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "lost once"' \
+  run_fn STUB_FEED_FAIL_FIRST=1
+ret_is "retry after a lost upload exits 0" 0
+grep_ok "post lands on the retry" "$STATE/feed.log" "lost once"
+cnt_is "one upload recorded" "PUT" "$STATE/feed_url.log" 1
+cnt_is "one attempt lost before the server" "PUT" "$STATE/feed_fail_url.log" 1
+LOST=$(sed -n 1p "$STATE/feed_fail_url.log" | sed -e 's|.*/||')
+LAND=$(sed -n 1p "$STATE/feed_url.log" | sed -e 's|.*/||')
+if [ -n "$LOST" ] && [ "$LOST" = "$LAND" ]; then
+  ok "retry reuses the same object name"
+else
+  no "retry reuses the same object name [$LOST/$LAND]"
+fi
+grep_ok "seq moved exactly once" "$STATE/feed_url.log" "-1\.log$"
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_report "lost twice"' \
+  run_fn STUB_FEED_FAIL_FIRST=2
+ret_is "two lost uploads never fail the caller" 0
+nofile_ok "nothing lands in the feed" "$STATE/feed.log"
+cnt_is "exactly two attempts" "PUT" "$STATE/feed_fail_url.log" 2
+grep_no "no response noise from lost uploads" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" "stub-response-noise"
+grep_no "no progress noise from lost uploads" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" "stub-progress-noise"
+new_env
+FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; STATUS_URL=; magpie_report "no feed post"' run_fn
+ret_is "no feed keeps the early return" 0
+nofile_ok "no upload without a feed" "$STATE/feed_url.log"
+nofile_ok "no lost-attempt record without a feed" "$STATE/feed_fail_url.log"
+nofile_ok "no feed body without a feed" "$STATE/feed.log"
 # Teacher's filled-in copy: a share credential in the URL must never
 # reach any test artifact, while the upload itself still goes through.
 new_env

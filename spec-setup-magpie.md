@@ -1390,7 +1390,10 @@ parsers key on them) is written to a `mktemp` file and sent with `curl -m 5 -T
 <file>` - a PUT with a real `Content-Length`, one file per post named
 `<handle>-<YYYYMMDD>-<HHMMSS>-<pid>-<n>.log`. The counter matters: PUT
 overwrites on the target, so two posts in one second must not share a
-name. Never fails the caller. The body is sanitized at this choke
+name. Never fails the caller. A failed upload is retried exactly once
+against the SAME object name (the target is resolved once, so the retry
+PUT-overwrites its own object instead of posting twice; the counter
+still moves once per report) and a second failure is silent as well. The body is sanitized at this choke
 point and only then capped at 3200 B - the cap sits BEHIND the
 sanitizer, because a PII replacement can lengthen the body - and the
 header and the trailing `file=` field ride on top of it, so one post

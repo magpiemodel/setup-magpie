@@ -403,7 +403,9 @@ magpie_report_name() {
 # the upload budget. Never fails the caller. -T sends PUT with a real
 # Content-Length. The upload name holds date, time, pid and a per-run
 # counter, so a PUT can never replace an earlier post (PUT overwrites
-# on the WebDAV target).
+# on the WebDAV target). The target resolves ONCE and a lost first
+# attempt is retried against that same name - an overwrite, never a
+# second post; a second failure stays silent too.
 magpie_report() {
   if ! magpie_feed_on; then
     return 0
@@ -414,8 +416,9 @@ magpie_report() {
   printf '%s | %s %s | v%s | %s | file=%s' "${MAGPIE_HANDLE:-unknown}" \
     "$(uname -s)" "$(uname -m)" "${MAGPIE_SETUP_VERSION:-unknown}" "$text" \
     "$(magpie_report_name)" | magpie_sanitize > "$post_file"
-  curl -m 5 -s -o /dev/null -T "$post_file" \
-    "$STATUS_URL/${MAGPIE_HANDLE:-unknown}-$(date +%Y%m%d-%H%M%S)-$$-$MAGPIE_REPORT_SEQ.log" || true
+  target="$STATUS_URL/${MAGPIE_HANDLE:-unknown}-$(date +%Y%m%d-%H%M%S)-$$-$MAGPIE_REPORT_SEQ.log"
+  curl -m 5 -s -o /dev/null -T "$post_file" "$target" \
+    || curl -m 5 -s -o /dev/null -T "$post_file" "$target" || true
   rm -f "$post_file"
   return 0
 }
