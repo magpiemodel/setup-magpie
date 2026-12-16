@@ -3250,6 +3250,11 @@ MAGPIE_GATE_NET='error downloading|unable to query available packages|unable to 
 # dyn.load(...)" - a directory renv counts installed forever).
 MAGPIE_GATE_BUILD='compilation failed|configuration failed|non-zero exit status|namespace load failed'
 
+# The subset that names ONE package build that did not make it: exactly one
+# line per failing package. More than one of these means more than one build
+# failed, which is what decides the last-failure excerpt below.
+MAGPIE_GATE_BUILD_FAIL='(compilation|configuration) failed for package'
+
 # Packages the readiness probe loads and the unloadable-prune allow
 # list (I21): the entry packages of the default run, plus every package
 # a measured run could not install or load (Lynx631: fixDeps failed on
@@ -3313,12 +3318,32 @@ magpie_gate_detail() {
     2>/dev/null | tail -n 5 | cut -c 1-200
 }
 
+# Masks the student home folder in a posted log line: the post must not
+# carry more about the machine than it already does.
+magpie_gate_redact() {
+  sed -e 's|/Users/[^/ ]*|/Users/<user>|g' -e 's|/home/[^/ ]*|/home/<user>|g' \
+    | cut -c 1-200
+}
+
+# Up to $2 lines of the child log ending at line $1, masked and capped.
+magpie_gate_excerpt_window() {
+  from=$(($1 - $2))
+  if [ "$from" -lt 1 ]; then
+    from=1
+  fi
+  sed -n "${from},$1p" "$MAGPIE_GATE_CHILD_LOG" | magpie_gate_redact
+}
+
 # The compiler's reason sits ABOVE the summary lines the detail picks
 # (I22), so the post additionally carries a bounded excerpt around the
 # FIRST failing build in this cycle's child log: up to 15 lines before
-# that line, included, cut to 200 columns like every other posted
-# line. Student home folders are masked on the way out - the post must
-# not carry more about the machine than it already does.
+# that line, included, cut to 200 columns like every other posted line.
+# When MORE than one build failed, a shorter block ending at the LAST
+# failing build comes first: the measured old-R mac (bench-macos-26-22-
+# i22g431) explained its four failures 200 lines below the first one, and
+# the 3200-byte post budget spends itself on the decisive text before the
+# older one. The whole excerpt is capped so both blocks and the facts
+# around them stay inside that budget.
 magpie_gate_build_excerpt() {
   if [ ! -s "$MAGPIE_GATE_CHILD_LOG" ]; then
     return 0
@@ -3328,13 +3353,17 @@ magpie_gate_build_excerpt() {
   case "$n" in
     ''|*[!0-9]*) return 0 ;;
   esac
-  from=$((n - 15))
-  if [ "$from" -lt 1 ]; then
-    from=1
-  fi
-  sed -n "${from},${n}p" "$MAGPIE_GATE_CHILD_LOG" \
-    | sed -e 's|/Users/[^/ ]*|/Users/<user>|g' -e 's|/home/[^/ ]*|/home/<user>|g' \
-    | cut -c 1-200
+  nfirst=$(grep -nEi -m 1 "$MAGPIE_GATE_BUILD_FAIL" "$MAGPIE_GATE_CHILD_LOG" 2>/dev/null \
+    | head -n 1 | cut -d: -f1)
+  nlast=$(grep -nEi "$MAGPIE_GATE_BUILD_FAIL" "$MAGPIE_GATE_CHILD_LOG" 2>/dev/null \
+    | tail -n 1 | cut -d: -f1)
+  {
+    if [ -n "$nlast" ] && [ -n "$nfirst" ] && [ "$nlast" != "$nfirst" ]; then
+      printf -- '--- last failing build ---\n'
+      magpie_gate_excerpt_window "$nlast" 12
+    fi
+    magpie_gate_excerpt_window "$n" 15
+  } | head -c 1800
 }
 
 # One machine fact for a gate post: fixed label, capped, and NO line at

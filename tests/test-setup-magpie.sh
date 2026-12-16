@@ -463,6 +463,24 @@ case "$*" in
           echo "ERROR: compilation failed for package 'magclass'"
           echo "removing ... had non-zero exit status 1"
           ;;
+        buildtwofail)
+          # Two failing builds, one repair. The reason for the SECOND one
+          # (measured: bench-macos-26-22-i22g431 - the old-R gfortran link
+          # failure) sits only above the later summary line, so an excerpt
+          # anchored at the first failure can never show it.
+          echo "REPAIRNOISE - installing source package 'magclass'"
+          echo "ERROR: compilation failed for package 'magclass'"
+          echo "removing ... had non-zero exit status 1"
+          n2=1
+          while [ "$n2" -le 18 ]; do
+            echo "gcc -I/include -c filler-unit-$n2.c -o filler-unit-$n2.o"
+            n2=$((n2 + 1))
+          done
+          echo "ld: warning: search path '/opt/gfortran/lib/gcc/aarch64-apple-darwin20.0/12.2.0' not found"
+          echo "ld: library 'gfortran' not found"
+          echo "clang++: error: linker command failed with exit code 1"
+          echo "ERROR: compilation failed for package 'igraph'"
+          ;;
         heal)
           echo "REPAIRNOISE - error downloading 'https://cloud.r-project.org/src/contrib/PACKAGES' [error code 7]"
           # A hydrate pass that keeps what it installed prints this while
@@ -477,7 +495,7 @@ case "$*" in
         exit "${STUB_HYDRATE_EXIT}"
       fi
       case "${STUB_HYDRATE_NOISE:-}" in
-        net|build) exit 0 ;;
+        net|build|buildtwofail) exit 0 ;;
       esac
       : > "$STATE/lib_healed"
       exit 0
@@ -4669,6 +4687,60 @@ if [ "$bodybytes" -le 3300 ]; then
   ok "fat-log post stays inside the upload budget ($bodybytes bytes)"
 else
   no "fat-log post stays inside the upload budget ($bodybytes bytes)"
+fi
+
+# The last-failure excerpt (I22). The bench FAIL bench-macos-26-22-i22g431
+# named four failing builds, and the one line that explains them -
+# "ld: library 'gfortran' not found" - sat 200+ lines below the first
+# failure, so the first-anchored excerpt posted the package names without
+# their reason. The post now also carries a short block ending at the LAST
+# failing build, placed first, so the 3200-byte budget spends itself on the
+# decisive text before the older one.
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_NOISE=buildtwofail STUB_HYDRATE_EXIT=1 \
+  MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+ret_is "two-failure scenario fails the step" 1
+grep_ok "post carries the decisive line above the LAST failure" "$STATE/feed.log" \
+  "ld: library 'gfortran' not found"
+grep_ok "the last-failure block is labelled" "$STATE/feed.log" \
+  "--- last failing build ---"
+grep_ok "first-failure context is still posted" "$STATE/feed.log" \
+  "REPAIRNOISE - installing source package 'magclass'"
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_NOISE=build STUB_HYDRATE_EXIT=1 \
+  MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+ret_is "single-failure scenario fails the step" 1
+grep_no "one failing build posts no last-failure block" "$STATE/feed.log" \
+  "--- last failing build ---"
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+n=1
+while [ "$n" -le 200 ]; do
+  printf 'filler log line %s ----------------------------------------\n' "$n" \
+    >> "$FAKE_HOME/setup-magpie/setup-log.txt"
+  n=$((n + 1))
+done
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
+  run_fn STUB_PROBE_FAILS=1 STUB_HYDRATE_NOISE=buildtwofail STUB_HYDRATE_EXIT=1 \
+  MAGPIE_PASS=2 MAGPIE_PASS1_STEP="course R feed unreachable / R library incomplete - tell the TA"
+ret_is "fat-log two-failure scenario fails the step" 1
+grep_ok "the decisive line survives a fat log tail" "$STATE/feed.log" \
+  "ld: library 'gfortran' not found"
+bodybytes=$(wc -c < "$STATE/feed.log" | tr -d ' ')
+if [ "$bodybytes" -le 3300 ]; then
+  ok "two-block post stays inside the upload budget ($bodybytes bytes)"
+else
+  no "two-block post stays inside the upload budget ($bodybytes bytes)"
 fi
 
 # ============================================================

@@ -1065,8 +1065,15 @@ survives to the feed either. Three changes:
   up to 15 lines before and including the FIRST failing build of the cycle
   log, posted first inside the section, each line cut to 200 columns with
   home folders masked (`/Users/<user>`, `/home/<user>`), so the post
-  carries no more about the machine than it already did. Section order is
-  priority under the 3200-byte post budget (7): the gate section sits
+  carries no more about the machine than it already did. When MORE than
+  one build failed (`MAGPIE_GATE_BUILD_FAIL`: one line per failed package),
+  a shorter block of up to 12 lines ending at the LAST one is posted above
+  it under `--- last failing build ---`, and the whole excerpt is capped at
+  1800 bytes. Measured, `bench-macos-26-22-i22g431`: the post named four
+  failing packages, but the line that explains them
+  (`ld: library 'gfortran' not found`) sat 200 lines below the first failure
+  and above the last, so a first-anchored excerpt could never show it. Section
+  order is priority under the 3200-byte post budget (7): the gate section sits
   before the generic `--- last 25 log lines ---` tail, and the excerpt
   before the summary lines inside it, so the compiler excerpt outlives
   the tail when the cap bites; the screen keeps only the short summary.
