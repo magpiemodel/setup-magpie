@@ -4619,25 +4619,32 @@ magpie_step_full_run' \
 ret_is "a spent time budget stops the repeat even when improving" 1
 cnt_is "budget stop: one repair only" "renv::hydrate" "$STATE/rscript.log" 1
 grep_ok "budget stop logged" "$FAKE_HOME/setup-magpie/setup-log.txt" "time budget"
-# The prune (I21): a directory renv counts installed but the probe
-# cannot load is removed, so the NEXT hydrate reinstalls it. Safety
-# contract as strict as the 00LOCK sweep's: exact library placement,
-# probe-named packages only, symlinks never followed.
+# The prune (I21): a package renv counts installed but the probe cannot
+# load is removed, so the NEXT hydrate reinstalls it. On Linux the library
+# entry is a SYMLINK into the renv cache (measured, bench-ubuntu-26.04-28-
+# i21linux-v3), so the link itself has to go too - unlinked, never followed:
+# the cache target must survive. Safety contract as strict as the 00LOCK
+# sweep's: exact library placement, probe-named packages only.
 new_env
 mkdir -p "$FAKE_HOME/setup-magpie"
 libdir="$FAKE_HOME/magpie/renv/library/linux-ubuntu-resolute/R-4.5/x86_64-pc-linux-gnu"
 mkdir -p "$libdir/data.table" "$libdir/gms" \
   "$libdir/gms/data.table" "$libdir/x86_64-other" "$libdir/evil" \
-  "$ENV/outside-target"
+  "$ENV/outside-target" "$ENV/cache-magpie4"
 touch "$libdir/data.table/DESCRIPTION" "$libdir/gms/DESCRIPTION" \
-  "$libdir/gms/data.table/inner.txt" "$ENV/outside-target/precious.txt"
+  "$libdir/gms/data.table/inner.txt" "$ENV/outside-target/precious.txt" \
+  "$ENV/cache-magpie4/DESCRIPTION"
 ln -s "$ENV/outside-target" "$libdir/x86_64-other/data.table"
+ln -s "$ENV/cache-magpie4" "$libdir/magpie4"
 printf '%s\n' "[MAGPIE-GATE-UNLOADABLE] data.table" "  package or namespace load failed for 'data.table' in dyn.load(...):" \
+  "[MAGPIE-GATE-UNLOADABLE] magpie4" \
   "[MAGPIE-GATE-UNLOADABLE] evil" "some line without a marker" > \
   "$FAKE_HOME/setup-magpie/.setup-gate-child.log"
 FN_BODY='MAGPIE_OS=linux; MAGPIE_HANDLE=T1; magpie_prune_unloadable_packages' run_fn
 ret_is "prune never fails the caller" 0
 nofile_ok "unloadable package directory removed" "$libdir/data.table"
+nofile_ok "unloadable cache symlink removed" "$libdir/magpie4"
+file_ok "cache target of a pruned symlink kept" "$ENV/cache-magpie4/DESCRIPTION"
 file_ok "same-named package-internal directory kept" "$libdir/gms/data.table/inner.txt"
 file_ok "named-but-loadable package directory kept" "$libdir/gms"
 file_ok "symlink named like a package kept" "$libdir/x86_64-other/data.table"
@@ -4645,8 +4652,8 @@ file_ok "symlink target of a package name kept" "$ENV/outside-target/precious.tx
 file_ok "name outside the probe list never pruned" "$libdir/evil"
 grep_ok "removal logged per directory" "$FAKE_HOME/setup-magpie/setup-log.txt" \
   "pruned unloadable R package directory.*data.table"
-cnt_is "one prune line for one removal" "pruned unloadable R package directory" \
-  "$FAKE_HOME/setup-magpie/setup-log.txt" 1
+cnt_is "one prune line per removal" "pruned unloadable R package directory" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" 2
 # Inside the gate the prune sits between the failing probe and the
 # repair that reinstalls the pruned package.
 new_env
@@ -4654,11 +4661,15 @@ make_tools
 put_nono
 mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
 libdir="$FAKE_HOME/magpie/renv/library/linux-ubuntu-resolute/R-4.5/x86_64-pc-linux-gnu"
-mkdir -p "$libdir/data.table"
+mkdir -p "$libdir" "$FAKE_HOME/cache/data.table"
+touch "$FAKE_HOME/cache/data.table/DESCRIPTION"
+ln -s "$FAKE_HOME/cache/data.table" "$libdir/data.table"
 FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1; magpie_step_full_run' \
   run_fn STUB_PROBE_SEQ='data.table||' STUB_HYDRATE_NOISE=build
 ret_is "gate prunes the unloadable package and its reprobe loads it" 0
-nofile_ok "unloadable directory pruned by the gate" "$libdir/data.table"
+nofile_ok "unloadable cache symlink pruned by the gate" "$libdir/data.table"
+file_ok "gate prune never touches the cache target" \
+  "$FAKE_HOME/cache/data.table/DESCRIPTION"
 PN=$(grep -n "pruned unloadable R package directory" "$FAKE_HOME/setup-magpie/setup-log.txt" \
   | head -n 1 | cut -d: -f1)
 RN=$(grep -n "probe failed - one hydrate repair" "$FAKE_HOME/setup-magpie/setup-log.txt" \

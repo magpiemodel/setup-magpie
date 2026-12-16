@@ -1005,13 +1005,19 @@ leaves a class renv cannot see: a package DIRECTORY that exists but
 cannot be loaded counts as installed forever and is never reinstalled -
 each hydrate then repairs around it in vain. So a failing probe first
 runs `magpie_prune_unloadable_packages`: it removes the library
-directory of every package the probe just named unloadable, and the
-next hydrate reinstalls it. Scoped as strictly as the 00LOCK sweep:
-unsandboxed in the PARENT, `find` hands its paths straight to `rm`
-(`-exec ... +`, never a shell re-read), symlinks are never followed,
-and only directories named exactly like a probed package at the depth
-of real package directories (`library/<platform>/R-<version>/<arch>/`)
-are removed - deeper same-named directories belong to other packages,
+ENTRY of every package the probe just named unloadable, and the next
+hydrate reinstalls it. That entry is a directory on macOS and a
+**symlink into the renv cache on Linux** (both measured on bench,
+2026-12-16, where matching only directories left the prune inert and
+the student saw the tell-the-TA verdict twice), so both shapes are
+matched; `rm` on a symlink unlinks it without following it, so the
+cache itself is never the thing deleted. Scoped as strictly as the
+00LOCK sweep: unsandboxed in the PARENT, `find` hands its paths
+straight to `rm` (`-exec ... +`, never a shell re-read), nothing is
+descended through, and only entries named exactly like a probed
+package at the depth of real package entries
+(`library/<platform>/R-<version>/<arch>/`)
+are removed - deeper same-named entries belong to other packages,
 and names the probe did not report are never touched even if a log
 line mentions them. Each removal is one log line; nothing goes to the
 screen (the next pass announces what is left). The wider probe does not

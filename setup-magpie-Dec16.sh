@@ -2997,17 +2997,18 @@ magpie_clear_install_locks() {
 # renv cannot see: a package DIRECTORY that exists but cannot be loaded
 # (measured, Lynx631 2026-12-10: 'data.table' fails at dyn.load). renv
 # counts such a package installed and never reinstalls it, so every
-# hydrate repairs around it forever. When the probe names one, remove
-# its library directory so the next hydrate reinstalls it. Scoped as
-# strictly as the 00LOCK sweep above: parent-side, find hands its paths
-# straight to rm (-exec ... +, never the shell), and only directories
-# named exactly like a PROBED package at the platform/R-version/arch
-# level (library/<platform>/R-<version>/<arch>/<pkg>: depth 4 below
-# the library root - deeper same-named directories belong to some
-# other package's files). Names
-# the probe never reported are never touched even if some log line
-# mentions them. What is removed is named in the log, one line per
-# directory. Never fails the gate: always returns 0.
+# hydrate repairs around it forever. When the probe names one, remove its
+# library entry so the next hydrate reinstalls it. The entry is a directory
+# on macOS and a symlink into the renv cache on Linux (both measured on
+# bench), so both shapes are matched; rm unlinks a symlink and never follows
+# it, so the cache itself is never touched. Scoped as strictly as the 00LOCK
+# sweep above: parent-side, find hands its paths straight to rm (-exec ... +,
+# never the shell), and only entries named exactly like a PROBED package at
+# the platform/R-version/arch level (library/<platform>/R-<version>/<arch>/
+# <pkg>: depth 4 below the library root - deeper same-named entries belong to
+# some other package's files). Names the probe never reported are never
+# touched even if some log line mentions them. What is removed is named in
+# the log, one line per entry. Never fails the gate: always returns 0.
 magpie_prune_unloadable_packages() {
   libroot="$HOME/magpie/renv/library"
   if [ ! -d "$libroot" ] || [ ! -s "$MAGPIE_GATE_CHILD_LOG" ]; then
@@ -3021,7 +3022,12 @@ magpie_prune_unloadable_packages() {
       *" $pkg "*) ;;
       *) continue ;;
     esac
-    removed=$(find "$libroot" -mindepth 4 -maxdepth 4 -type d -name "$pkg" \
+    # -type l too: on Linux renv symlinks the library entry into its cache
+    # (measured on bench-ubuntu-26.04-28-i21linux-v3), and find's default
+    # mode calls that type l, not d - without this the prune matched
+    # nothing there. rm on a symlink unlinks it and never follows it.
+    removed=$(find "$libroot" -mindepth 4 -maxdepth 4 \
+      \( -type d -o -type l \) -name "$pkg" \
       -print -exec rm -rf {} + 2>/dev/null)
     if [ -n "$removed" ]; then
       while IFS= read -r pkgdir; do
