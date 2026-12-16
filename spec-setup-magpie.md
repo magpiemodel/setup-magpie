@@ -610,13 +610,24 @@ builder restored a newline-only IFS for the rest of the run, and that
 silently killed the gate's caffeinate prefix. The R home's `etc/`
 entries (`Renviron`, `ldpaths`, `repositories`) are SYMLINKED files
 into `/etc/R` on Debian/Ubuntu, and a grant does not follow links out
-of its tree - so the profile also lists the physical folder behind
-`$R_HOME/etc/Renviron`, resolved with R itself
-(`dirname(normalizePath(...))`, unsandboxed at build time; without
-`Renviron`'s `EDITOR` R dies inside the sandbox at `utils` `.onLoad`,
-which is what produced the 2026-11 `FAIL R older than 4.3`). On
+of its tree - so the profile must name the physical folder behind
+`$R_HOME/etc/Renviron` (without `Renviron`'s `EDITOR` R dies inside the
+sandbox at `utils` `.onLoad`, which is what produced the 2026-11
+`FAIL R older than 4.3`). Asking R is not enough: that is one call whose
+failure is invisible (`2>/dev/null`, empty answer), and two bench runs
+rebuilt the profile without the entry, after which every sandboxed R
+died on `ldpaths: Permission denied` and the gate ended at the tell-the-
+TA
+verdict (I23). The known folder is therefore granted **by name** when it
+exists (`MAGPIE_R_ETC_DIR`, `/etc/R`), R's own
+(`dirname(normalizePath(...))`) answer is added as well for layouts that
+keep it elsewhere, and an empty answer is logged instead of passing
+silently. On
 non-symlink layouts (macOS framework) it resolves inside the R home
-and dedupes away. Source builds get the compiler trees: the `/usr/bin`
+and dedupes away, and no `/etc/R` means no extra entry. Whether the
+installed profile really carries that entry is a gate machine fact
+(`gate sandbox-r-etc: yes|no|unknown`, where the folder exists), because
+the failure it prevents is indistinguishable from a dead feed. Source builds get the compiler trees: the `/usr/bin`
 gcc/g++/gfortran drivers are covered by nono's system groups, but they
 posix_spawn `cc1`/`cc1plus`/`f951` from `/usr/libexec/gcc`, link via
 `collect2` from `/usr/lib/gcc`, and every compile reads `/usr/include`

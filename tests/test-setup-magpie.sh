@@ -2849,6 +2849,34 @@ ret_is "missing toolchain dir skipped" 0
 PJSON="$FAKE_HOME/.config/nono/profiles/magpie-profile.json"
 grep_ok "present toolchain dir listed" "$PJSON" "$FAKE_HOME/fakecc1"
 grep_no "absent toolchain dir omitted" "$PJSON" "missing-tree"
+# The R-config grant must not depend on R answering (I23). Twice on bench the
+# rebuilt profile carried no /etc/R entry because the single R call that
+# resolves that symlink answered nothing, and every sandboxed R then died
+# (ldpaths: Permission denied) - a run that reads exactly like a dead feed.
+# The conffile folder is therefore granted by name; R's answer stays as the
+# fallback for layouts that keep it elsewhere.
+new_env
+put_nono
+cat > "$FAKE_BIN/Rscript" <<'EOS'
+#!/bin/sh
+case "$*" in
+  *normalizePath*) echo "cannot open file during startup" >&2; exit 1 ;;
+  *) echo "$HOME/R-home"; echo "$HOME/R-home/library" ;;
+esac
+EOS
+chmod 755 "$FAKE_BIN/Rscript"
+mkdir -p "$FAKE_HOME/etc-R" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+MAGPIE_R_ETC_DIR="$HOME/etc-R"
+: > "$HOME/setup-magpie.sh"
+: > "$HOME/setup-magpie/.magpie-course-handle"
+MAGPIE_SELF="$HOME/setup-magpie.sh"
+magpie_step_magpie_profile' run_fn
+ret_is "profile builds when R cannot resolve its etc target" 0
+PJSON="$FAKE_HOME/.config/nono/profiles/magpie-profile.json"
+grep_ok "conffile folder granted without R's answer" "$PJSON" '"'"$FAKE_HOME"'/etc-R"'
+grep_ok "the lost resolution is named in the log" "$FAKE_HOME/setup-magpie/setup-log.txt" \
+  "etc target unresolved"
 new_env
 put_nono
 FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
@@ -4870,6 +4898,25 @@ magpie_step_full_run' \
 ret_is "a missing dev package still fails normally" 1
 grep_ok "the missing -dev package is named" "$STATE/feed.log" \
   "gate dev-missing: libxml2-dev"
+# A gate post also says whether the sandbox profile can read R's config folder:
+# losing that grant kills every sandboxed R and reads exactly like a dead feed,
+# and nothing else in the post shows it (I23).
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/etc-R" "$FAKE_HOME/.config/nono/profiles"
+printf '%s\n' '{"read":[{"path":"/usr/lib/R"}]}' > \
+  "$FAKE_HOME/.config/nono/profiles/magpie-profile.json"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_R_ETC_DIR="$HOME/etc-R"
+magpie_r_etc_granted > "$HOME/fact.txt"
+magpie_gate_facts > "$HOME/facts.txt"' run_fn
+ret_is "the grant check itself never fails" 0
+grep_ok "a profile without the grant says no" "$FAKE_HOME/fact.txt" '^no$'
+grep_ok "gate facts carry the grant fact" "$FAKE_HOME/facts.txt" "gate sandbox-r-etc: no"
+printf '%s\n' "{\"read\":[{\"path\":\"$FAKE_HOME/etc-R\"}]}" > \
+  "$FAKE_HOME/.config/nono/profiles/magpie-profile.json"
+FN_BODY='MAGPIE_R_ETC_DIR="$HOME/etc-R"; magpie_r_etc_granted > "$HOME/fact.txt"' run_fn
+grep_ok "a profile with the grant says yes" "$FAKE_HOME/fact.txt" '^yes$'
 # macOS: the SDK path and the Command Line Tools version replace the
 # dpkg inventory (those are the mac facts the build failure turns on).
 new_env

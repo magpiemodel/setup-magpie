@@ -153,6 +153,12 @@ MAGPIE_MAC_SDKS_DIR="${MAGPIE_MAC_SDKS_DIR-/Library/Developer/CommandLineTools/S
 # reporting them missing. Harness-overridable like the toolchain.
 MAGPIE_DPKG_DIRS="${MAGPIE_DPKG_DIRS-/var/lib/dpkg}"
 
+# Where the OS keeps R's own config files. On Debian/Ubuntu that is /etc/R, the
+# folder the R home's etc/ entries symlink to, and the sandbox has to read it
+# or R cannot start at all (I23). Overridable so the harness can point it at a
+# folder it owns.
+MAGPIE_R_ETC_DIR="${MAGPIE_R_ETC_DIR-/etc/R}"
+
 # Work dir for EVERYTHING this script writes: log, lock, keep-alive
 # pidfile, downloads, the full-run marker, the 9P relocation copy and
 # the handle file. ~/magpie is reserved for the clone plus the
@@ -2266,15 +2272,21 @@ magpie_build_nono_profile() {
       magpie_add_read_dir "$rd"
     done
     IFS=$oldIFS
-    # Debian/Ubuntu: the R home's etc/ is a REAL folder holding
-    # SYMLINKED files (Renviron, ldpaths, repositories -> /etc/R).
-    # The grant on the R home does not follow links out of its tree,
-    # so R dies inside the sandbox without its Renviron (no EDITOR ->
-    # utils .onLoad error). R itself resolves the link target folder
-    # (readLink needs no read rights on the target); on macOS and
-    # non-symlink builds it resolves inside the R home and dedupes.
+    # Debian/Ubuntu: the R home's etc/ is a REAL folder holding SYMLINKED
+    # files (Renviron, ldpaths, repositories -> MAGPIE_R_ETC_DIR). The grant
+    # on the R home does not follow links out of its tree, and R dies inside
+    # the sandbox without its Renviron (no EDITOR -> utils .onLoad error), so
+    # the target folder needs its own read entry. Asking R for it is not
+    # enough: it is one call whose silence used to go unnoticed, and two bench
+    # runs then rebuilt the profile without the entry and every sandboxed R
+    # died mid-gate (I23). The known folder is therefore granted by name, and
+    # R's own answer only covers layouts that keep it elsewhere.
+    magpie_add_read_dir "$MAGPIE_R_ETC_DIR"
     rd_etc=$(Rscript -e 'p <- file.path(R.home("etc"), "Renviron"); if (file.exists(p)) cat(dirname(normalizePath(p)))' \
       2>/dev/null)
+    if [ -z "$rd_etc" ]; then
+      magpie_log "R etc target unresolved (R did not answer) - profile keeps the $MAGPIE_R_ETC_DIR grant alone"
+    fi
     magpie_add_read_dir "$rd_etc"
   fi
   # R user dirs (tools::R_user_dir): packages cache into them AT LOAD
@@ -3436,6 +3448,24 @@ magpie_gate_dev_facts() {
   return 0
 }
 
+# Does the sandbox profile the gate runs under name R's config folder? When it
+# does not, every sandboxed R dies before it can say why, and the student sees
+# the same verdict as a dead feed - so a gate post states it (I23). unknown =
+# no profile file to read yet.
+magpie_r_etc_granted() {
+  prof="$HOME/.config/nono/profiles/magpie-profile.json"
+  if [ ! -f "$prof" ]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  if grep -qF "\"$MAGPIE_R_ETC_DIR\"" "$prof"; then
+    printf 'yes\n'
+  else
+    printf 'no\n'
+  fi
+  return 0
+}
+
 # Machine facts for a GATE post (I22): a compiler error means nothing to
 # the reader without the machine it happened on. The facts are the OS
 # release; on macOS the SDK xcrun resolves plus the Command Line Tools
@@ -3456,6 +3486,10 @@ magpie_gate_facts() {
       | sed -n 's/^version: //p' | head -n 1)"
   else
     magpie_gate_dev_facts
+  fi
+  # only meaningful where R keeps its config outside its home (I23)
+  if [ -d "$MAGPIE_R_ETC_DIR" ]; then
+    magpie_fact sandbox-r-etc "$(magpie_r_etc_granted)"
   fi
   rout=$(Rscript --vanilla -e 'rver <- tryCatch(R.version.string, error = function(e) "")
 ptype <- tryCatch(getOption("pkgType"), error = function(e) "")
