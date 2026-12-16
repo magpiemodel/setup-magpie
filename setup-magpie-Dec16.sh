@@ -2958,10 +2958,24 @@ magpie_full_run_body() {
 # log as well as the setup log: what they print is the only record of
 # WHY the library is not ready (I18).
 magpie_probe_r_library() {
+  # The probe's R source, one clause per line, assembled into a single command
+  # line - how it reaches the logs.
   # shellcheck disable=SC2016  # $HOME expands in the sandbox child, not here.
-  magpie_sandboxed_run "$1" \
-    'cd "$HOME/magpie" && Rscript -e "bad <- character(0); report <- function(p, e) { cat(\"[MAGPIE-GATE-UNLOADABLE] \", p, \"\\n\", conditionMessage(e), \"\\n\", sep = \"\"); bad <<- c(bad, p) }; tryCatch(suppressMessages(library(lucode2)), error = function(e) report(\"lucode2\", e)); tryCatch(suppressMessages(library(gms)), error = function(e) report(\"gms\", e)); for (p in c(\"luplot\", \"luscale\", \"m4fsdp\", \"madrat\", \"magpie4\", \"mrcommons\", \"remulator\", \"data.table\")) { tryCatch(suppressMessages(library(p, character.only = TRUE)), error = function(e) report(p, e)) }; if (length(bad) > 0) quit(status = 1)"' \
-    2>&1 | tee -a "$MAGPIE_GATE_CHILD_LOG"
+  probecmd='cd "$HOME/magpie" && Rscript -e "bad <- character(0); '
+  probecmd="$probecmd"'report <- function(p, e) { '
+  probecmd="$probecmd"'cat(\"[MAGPIE-GATE-UNLOADABLE] \", p, \"\\n\", '
+  probecmd="$probecmd"'conditionMessage(e), \"\\n\", sep = \"\"); '
+  probecmd="$probecmd"'bad <<- c(bad, p) }; '
+  probecmd="$probecmd"'tryCatch(suppressMessages(library(lucode2)), '
+  probecmd="$probecmd"'error = function(e) report(\"lucode2\", e)); '
+  probecmd="$probecmd"'tryCatch(suppressMessages(library(gms)), '
+  probecmd="$probecmd"'error = function(e) report(\"gms\", e)); '
+  probecmd="$probecmd"'for (p in c(\"luplot\", \"luscale\", \"m4fsdp\", \"madrat\", \"magpie4\", '
+  probecmd="$probecmd"'\"mrcommons\", \"remulator\", \"data.table\")) { '
+  probecmd="$probecmd"'tryCatch(suppressMessages(library(p, character.only = TRUE)), '
+  probecmd="$probecmd"'error = function(e) report(p, e)) }; '
+  probecmd="$probecmd"'if (length(bad) > 0) quit(status = 1)"'
+  magpie_sandboxed_run "$1" "$probecmd" 2>&1 | tee -a "$MAGPIE_GATE_CHILD_LOG"
   return "${PIPESTATUS[0]}"
 }
 
