@@ -69,6 +69,11 @@ On Linux, silence it by unpacking the static GitHub-release binary to
     USER MESSAGE releases it.
   - No keystroke rituals ("switch agents and I'll implement") — they turn any
     later switch into false consent. Nothing released it → stop and ask.
+- **Work on branch `dev` by default — commit there, never to `main`.** No
+  merges into `main`, no branch switches unless the user names a branch. If
+  `dev` does not exist yet, create it from the current HEAD; if HEAD is on
+  another branch, switch to `dev` before the first commit and say so in the
+  round report. `main` moves only when the maintainer says so.
 - Commit style: short, lowercase, one-line what-fixed (see `git log`). Commit
   only when explicitly told to — the one exception is a user-approved
   converged review-fix loop (next section), which closes itself with a
@@ -87,7 +92,7 @@ On Linux, silence it by unpacking the static GitHub-release binary to
   tree — no `git checkout`, `git switch`, `git stash`, `git reset`.
   Read a baseline file with `git show <sha>:<path>`. A round that
   checked out the baseline detached the repo once, and the loop-closing
-  commit landed outside `main` as a result.
+  commit landed outside the working branch as a result.
 - Repo override of the skill's finish rule: on `CONVERGED` the
   orchestrator commits immediately; a converged change set never stays
   in the working tree. The repo trailer extends the skill's with
