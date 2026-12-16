@@ -69,11 +69,11 @@ On Linux, silence it by unpacking the static GitHub-release binary to
     USER MESSAGE releases it.
   - No keystroke rituals ("switch agents and I'll implement") — they turn any
     later switch into false consent. Nothing released it → stop and ask.
-- **Work on branch `dev` by default — commit there, never to `main`.** No
-  merges into `main`, no branch switches unless the user names a branch. If
-  `dev` does not exist yet, create it from the current HEAD; if HEAD is on
-  another branch, switch to `dev` before the first commit and say so in the
-  round report. `main` moves only when the maintainer says so.
+- **Work on branch `main` by default — commit there, never to
+  `distributed`.** No merges into `distributed`, no branch switches unless the
+  user names a branch; if HEAD is on another branch, switch to `main` before
+  the first commit and say so in the round report. `distributed` is the
+  branch agents must never touch; it moves only when the maintainer says so.
 - Commit style: short, lowercase, one-line what-fixed (see `git log`). Commit
   only when explicitly told to — the one exception is a user-approved
   converged review-fix loop (next section), which closes itself with a
