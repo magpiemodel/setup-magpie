@@ -4321,12 +4321,15 @@ grep_ok "run finished after the repaired library" "$STATE/feed.log" \
   "setup: full run finished"
 grep_no "a repaired library never posts a repair section" "$STATE/feed.log" \
   "--- R library repair lines ---"
+nofile_ok "one gate call leaves no kept copy of the child log" \
+  "$FAKE_HOME/setup-magpie/.setup-gate-child.log.prev"
 # The repair is no longer silenced: suppressMessages swallowed exactly the
 # chatter that explains a cold library. Pinned on the source text.
 grep_no "repair chatter is captured, not silenced" "$SCRIPT" \
   "suppressMessages(renv::hydrate"
 # One gate call, one child log: the next gate replaces what the last one
-# printed, so a verdict can only quote the repair that produced it.
+# printed, so a verdict can only quote the repair that produced it - and the
+# call being replaced is kept, bounded, as .prev (asserted below).
 new_env
 make_tools
 put_nono
@@ -4342,6 +4345,30 @@ cnt_is "second gate call replaced the first repair output" \
 cnt_is "child log holds the two probes of the last gate call only" \
   "there is no package called" \
   "$FAKE_HOME/setup-magpie/.setup-gate-child.log" 2
+# A run that fails on its SECOND gate call can only repost the second
+# call's compiler text, so the first call must not be thrown away: it is
+# kept (bounded) for whoever collects the machine's files.
+file_ok "the first gate call is kept as .prev" \
+  "$FAKE_HOME/setup-magpie/.setup-gate-child.log.prev"
+cnt_is "the kept copy holds only the first call" \
+  "REPAIRNOISE" "$FAKE_HOME/setup-magpie/.setup-gate-child.log.prev" 1
+grep_ok "the kept child log is announced in the log" \
+  "$FAKE_HOME/setup-magpie/setup-log.txt" "previous gate call"
+new_env
+make_tools
+put_nono
+mkdir -p "$FAKE_HOME/magpie" "$FAKE_HOME/setup-magpie"
+FN_BODY='MAGPIE_OS=linux; MAGPIE_RC="$HOME/.bashrc"; MAGPIE_HANDLE=T1
+seedn=1
+while [ "$seedn" -le 500 ]; do
+  printf "first-call line %s\n" "$seedn" >> "$MAGPIE_GATE_CHILD_LOG"
+  seedn=$((seedn + 1))
+done
+magpie_r_library_gate "$PATH" || true' run_fn STUB_PROBE_FAILS=99 STUB_HYDRATE_NOISE=net
+cnt_is "the kept copy is bounded to the last 400 lines" \
+  "first-call line" "$FAKE_HOME/setup-magpie/.setup-gate-child.log.prev" 400
+grep_no "the new call starts from an empty log" \
+  "$FAKE_HOME/setup-magpie/.setup-gate-child.log" "first-call line"
 # Dead repository, pass 2 (the standard retry pass already ran, and it saw
 # the same connection failure, so the verdict may call it reproducible):
 # the post names the download failure, and the connection verdict stands

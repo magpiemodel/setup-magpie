@@ -275,6 +275,12 @@ jobs:
           tail -60 "$HOME/setup-magpie/setup-log.txt" > "$b/98-log-tail.txt" 2>&1 || true
           # The gate's real compiler error lives only in this child log, not the parent one.
           tail -400 "$HOME/setup-magpie/.setup-gate-child.log" > "$b/98b-gate-child.txt" 2>&1 || true
+          # A run that called the gate twice can only post the LAST call's text; the
+          # script keeps the replaced cycle as .prev, so bundle that too.
+          if [ -f "$HOME/setup-magpie/.setup-gate-child.log.prev" ]; then
+            tail -400 "$HOME/setup-magpie/.setup-gate-child.log.prev" \
+              > "$b/98d-gate-child-prev.txt"
+          fi
           # Bounded tail of the sandboxed default run's child log, same reason.
           tail -200 "$HOME/setup-magpie/.setup-fullrun-child.log" > "$b/98c-fullrun-child.txt" 2>&1 || true
           # What a failed or hung library gate left behind: a bounded tail

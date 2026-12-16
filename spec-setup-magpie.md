@@ -1043,7 +1043,13 @@ survives to the feed either. Three changes:
   copy holds exactly this gate cycle (I22: truncated once per cycle, not per
   pass - every pass delimits itself with a marker line, so a verdict can
   still name the reason of any pass and the last-5 rule quotes the pass
-  closest to the failure). The repair is no
+  closest to the failure). When a run calls the gate more than once,
+  `magpie_gate_rotate_child_log` keeps the last 400 lines of the cycle being
+  replaced as `.setup-gate-child.log.prev` and logs that it did: a FAIL post
+  can only quote the call that produced it, so without this the earlier
+  cycle's compiler text was gone from the machine's own files (measured,
+  `bench-macos-26-22-i22g431`). The kept copy stays on the machine - a post
+  still carries only the current cycle. The repair is no
   longer wrapped in `suppressMessages`: renv writes its report to stdout,
   so silencing bought nothing and hid the diagnosis.
 - **The post names the reason.** `magpie_gate_detail` picks the lines of

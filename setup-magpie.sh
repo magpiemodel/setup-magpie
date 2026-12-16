@@ -169,6 +169,10 @@ MAGPIE_HANDLE_FILE="$MAGPIE_SETUP_DIR/.magpie-course-handle"
 # lesson as the run renv log).
 MAGPIE_GATE_CHILD_LOG="$MAGPIE_SETUP_DIR/.setup-gate-child.log"
 
+# Bounded tail of the PREVIOUS gate call, kept when a run calls the gate
+# again (see magpie_gate_rotate_child_log). Same work dir, never posted.
+MAGPIE_GATE_CHILD_LOG_PREV="$MAGPIE_GATE_CHILD_LOG.prev"
+
 # Bump when the generated magpie-profile content changes: profiles
 # written by an older script version are detected by the marker in
 # meta.description and regenerated (old copy kept as .bak). 11 moved
@@ -3162,6 +3166,20 @@ magpie_r_library_ready() {
   return 1
 }
 
+# One gate call is one child log. A run that calls the gate again would
+# otherwise throw the first call's compiler text away for good, and a FAIL
+# can only quote the call that produced it (measured, I22: the bench FAIL
+# ran two calls, so the machine's files held only the last one). Keep a
+# bounded tail of the call being replaced, and say so in the setup log.
+# This file stays on the machine - only posts are capped and masked.
+magpie_gate_rotate_child_log() {
+  if [ -s "$MAGPIE_GATE_CHILD_LOG" ]; then
+    tail -n 400 "$MAGPIE_GATE_CHILD_LOG" > "$MAGPIE_GATE_CHILD_LOG_PREV" 2>/dev/null \
+      && magpie_log "gate: previous gate call's child log kept as ${MAGPIE_GATE_CHILD_LOG_PREV##*/}"
+  fi
+  : > "$MAGPIE_GATE_CHILD_LOG"
+}
+
 # The gate the steps call (I22). One repair per gate CALL stayed the
 # rule, but since I18's non-transactional fix every repair pass keeps
 # whatever compiled (measured, Lynx631 2026-12-10: the machine healed
@@ -3180,7 +3198,7 @@ magpie_r_library_ready() {
 # repeats: it ends inside the call without a re-probe, so the signal
 # for that pass does not exist.
 magpie_r_library_gate() {
-  : > "$MAGPIE_GATE_CHILD_LOG"
+  magpie_gate_rotate_child_log
   started=$(date +%s 2>/dev/null || echo 0)
   tprev=""
   rprev=""
